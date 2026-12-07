@@ -273,6 +273,8 @@ impl State {
         ui.set_ai_available(self.cfg.ai_enabled());
         ui.set_ai_style(self.cfg.ai_style.clone().into());
         ui.set_send_delay(self.cfg.send_delay as i32);
+        ui.set_pane(self.cfg.reading_pane);
+        ui.set_compact(self.cfg.compact);
     }
 
     fn refresh_nav(&self) {
@@ -2045,6 +2047,24 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_list_open(false);
             s.refresh_accounts();
             s.refresh_compose_groups();
+        });
+    });
+    ui.on_set_layout(|pane, compact| {
+        with(|s| {
+            s.cfg.reading_pane = pane;
+            s.cfg.compact = compact;
+            let _ = s.cfg.save();
+            let ui = s.ui();
+            ui.set_pane(pane);
+            ui.set_compact(compact);
+        });
+    });
+    ui.on_close_reading(|| {
+        with(|s| {
+            s.selected = None;
+            let ui = s.ui();
+            ui.set_reading(false);
+            ui.set_selected_id(-1);
         });
     });
     ui.on_set_send_delay(|secs| {

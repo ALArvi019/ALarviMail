@@ -118,10 +118,12 @@ component MessageRow inherits Rectangle {
     in property <MsgRow> m;
     in property <bool> selected;
     in property <bool> show-tone;
+    // Filas más bajas, sin el extracto.
+    in property <bool> compact;
     // Clic con Mayús o Ctrl para seleccionar varios.
     callback clicked(bool, bool);
     callback star;
-    height: 76px;
+    height: compact ? 52px : 76px;
     background: m.checked ? Theme.nav-selected : selected ? Theme.row-selected : (ta.has-hover ? (m.unread ? Theme.row-unread.mix(Theme.hover, 0.85) : Theme.hover) : (m.unread ? Theme.row-unread : Theme.row-read));
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -146,7 +148,7 @@ component MessageRow inherits Rectangle {
             y: 2px;
             name: m.initial;
             tone: m.tone;
-            size: 34px;
+            size: root.compact ? 30px : 34px;
         }
         VerticalLayout {
             spacing: 2px;
@@ -197,7 +199,7 @@ component MessageRow inherits Rectangle {
                     }
                 }
             }
-            Text {
+            if !root.compact: Text {
                 text: m.snippet;
                 overflow: elide;
                 color: Theme.text-2;
@@ -381,6 +383,11 @@ export component AppWindow inherits Window {
     in property <bool> r-in-inbox;
     in property <bool> r-in-trash;
     in property <bool> r-is-draft;
+    // Aspecto de la lista: panel de lectura al lado y filas compactas.
+    in property <bool> pane: true;
+    in property <bool> compact: false;
+    callback set-layout(bool, bool);
+    callback close-reading();
     in property <[AttachItem]> r-attachments;
     in property <[string]> r-links;
     in-out property <bool> r-show-links: false;
@@ -491,6 +498,10 @@ export component AppWindow inherits Window {
             }
             if (event.text == "c") {
                 root.compose();
+                return accept;
+            }
+            if (event.text == Key.Escape && !root.pane && root.reading) {
+                root.close-reading();
                 return accept;
             }
             if (event.text == Key.Escape && root.checked-count > 0) {
@@ -905,10 +916,13 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     vertical-stretch: 1;
+                    // Sin panel de lectura, la lista ocupa todo y se oculta al leer.
                     Rectangle {
-                        min-width: 340px;
+                        property <bool> shown: root.pane || !root.reading;
+                        min-width: self.shown ? 340px : 0px;
+                        max-width: self.shown ? 100000px : 0px;
                         preferred-width: 430px;
-                        horizontal-stretch: 1;
+                        horizontal-stretch: root.pane ? 1 : 100;
                         border-radius: 16px;
                         background: Theme.surface;
                         clip: true;
@@ -1023,6 +1037,7 @@ export component AppWindow inherits Window {
                                         m: m;
                                         selected: m.id == root.selected-id;
                                         show-tone: root.many-accounts && root.current-account == "";
+                                        compact: root.compact;
                                         clicked(shift, ctrl) => {
                                             keys.focus();
                                             root.row-clicked(m.id, shift, ctrl);
@@ -1051,8 +1066,10 @@ export component AppWindow inherits Window {
 
                     // Panel de lectura
                     Rectangle {
-                        horizontal-stretch: 3;
-                        min-width: 420px;
+                        property <bool> shown: root.pane || root.reading;
+                        horizontal-stretch: self.shown ? 3 : 0;
+                        min-width: self.shown ? 420px : 0px;
+                        max-width: self.shown ? 100000px : 0px;
                         border-radius: 16px;
                         background: Theme.surface;
                         clip: true;
@@ -1086,6 +1103,14 @@ export component AppWindow inherits Window {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 spacing: 2px;
+                                if !root.pane: IconButton {
+                                    y: 6px;
+                                    icon: Icons.back;
+                                    tooltip: "Volver a la lista (Esc)";
+                                    clicked => {
+                                        root.close-reading();
+                                    }
+                                }
                                 if !root.r-in-inbox: IconButton {
                                     y: 6px;
                                     icon: Icons.inbox;
@@ -1427,6 +1452,36 @@ export component AppWindow inherits Window {
                 active: root.send-delay == secs;
                 clicked => {
                     root.set-send-delay(secs);
+                }
+            }
+        }
+        Text {
+            text: "Lista";
+            color: Theme.text-2;
+            font-size: 13px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Chip {
+                text: "Con panel de lectura";
+                active: root.pane;
+                clicked => {
+                    root.set-layout(true, root.compact);
+                }
+            }
+            Chip {
+                text: "Solo lista";
+                active: !root.pane;
+                clicked => {
+                    root.set-layout(false, root.compact);
+                }
+            }
+            Chip {
+                text: "Compacta";
+                active: root.compact;
+                clicked => {
+                    root.set-layout(root.pane, !root.compact);
                 }
             }
         }

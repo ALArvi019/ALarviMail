@@ -106,6 +106,12 @@ pub struct Config {
     /// Idioma al que se traduce.
     #[serde(default = "default_translate_to")]
     pub translate_to: String,
+    /// Panel de lectura al lado de la lista; si no, el mensaje ocupa su sitio.
+    #[serde(default = "default_true")]
+    pub reading_pane: bool,
+    /// Filas de la lista más bajas y sin extracto.
+    #[serde(default)]
+    pub compact: bool,
     /// Espacio máximo para cuerpos de mensajes en la caché, en MB. Los más
     /// antiguos se olvidan y se vuelven a descargar si se abren.
     #[serde(default = "default_cache_mb")]
@@ -118,6 +124,10 @@ pub struct Config {
     pub recipient_lists: Vec<RecipientList>,
     #[serde(default)]
     pub accounts: Vec<Account>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_cache_mb() -> u64 {
@@ -167,6 +177,8 @@ impl Default for Config {
             recipient_lists: vec![],
             send_delay: default_send_delay(),
             cache_body_mb: default_cache_mb(),
+            reading_pane: true,
+            compact: false,
             accounts: vec![],
         }
     }
