@@ -95,6 +95,10 @@ cd ALarviMail
 
 El script compila en modo release, deja el binario en `~/.local/bin/alarvimail` y añade el lanzador con su icono al menú de aplicaciones. El lanzador lleva la ruta completa, así que funciona aunque `~/.local/bin` no esté en el PATH del escritorio. Para quitarlo todo, `./packaging/install.sh --uninstall` (la configuración y la caché se quedan).
 
+### X11 y Wayland
+
+Funciona en los dos. En Wayland se ha probado en una sesión de KWin: la ventana sin marco se mueve y redimensiona desde la propia app, y el identificador `io.github.alarvi019.ALarviMail` coincide con el del lanzador para que el escritorio le ponga su icono. Lo único que todavía no se puede hacer en Wayland es arrastrar ficheros sobre la ventana de redactar, porque la biblioteca de ventanas aún no lo ofrece ahí. El botón de adjuntar funciona igual.
+
 ## Añadir una cuenta
 
 Pulsa `+` en la barra lateral. Al escribir el correo se rellenan solos los servidores de Gmail, Outlook, Yahoo e iCloud.

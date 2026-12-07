@@ -1994,6 +1994,9 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     };
     let ui = AppWindow::new()?;
+    // Mismo identificador que el lanzador, para que el escritorio (Wayland y
+    // X11) asocie la ventana a su icono y entrada del menú.
+    let _ = slint::set_xdg_app_id("io.github.alarvi019.ALarviMail");
     let weak = ui.as_weak();
     let sink: worker::EventSink = Arc::new(move |ev: Event| {
         let _ = slint::invoke_from_event_loop(move || {

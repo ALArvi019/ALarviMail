@@ -8,5 +8,5 @@ Icon=io.github.alarvi019.ALarviMail
 Terminal=false
 Categories=Network;Email;
 MimeType=x-scheme-handler/mailto;
-StartupWMClass=alarvimail
+StartupWMClass=io.github.alarvi019.ALarviMail
 StartupNotify=true
