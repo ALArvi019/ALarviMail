@@ -375,6 +375,10 @@ export component AppWindow inherits Window {
     in-out property <bool> settings-open;
     in property <[string]> recipient-lists;
     in-out property <bool> list-open;
+    // Confirmación de borrado definitivo y ayuda de atajos.
+    in-out property <bool> confirm-open;
+    in property <string> confirm-text;
+    in-out property <bool> help-open;
     in-out property <ListForm> list-form;
     in-out property <string> ai-style;
     in property <int> send-delay: 15;
@@ -421,6 +425,7 @@ export component AppWindow inherits Window {
     callback set-notifications(bool);
     callback new-account();
     callback edit-list(int);
+    callback confirm-accept();
     callback list-save();
     callback list-remove();
     callback save-ai-style(string);
@@ -440,11 +445,18 @@ export component AppWindow inherits Window {
     // Atajos de teclado al estilo Gmail cuando no se escribe en un campo.
     keys := FocusScope {
         key-pressed(event) => {
-            if (root.account-open || root.settings-open || root.list-open) {
+            if (root.account-open || root.settings-open || root.list-open || root.confirm-open || root.help-open) {
                 if (event.text == Key.Escape) {
                     root.account-open = false;
                     root.settings-open = false;
                     root.list-open = false;
+                    root.confirm-open = false;
+                    root.help-open = false;
+                    return accept;
+                }
+                if (root.confirm-open && event.text == Key.Return) {
+                    root.confirm-open = false;
+                    root.confirm-accept();
                     return accept;
                 }
                 return reject;
@@ -466,6 +478,10 @@ export component AppWindow inherits Window {
             }
             if (event.text == Key.Escape && root.checked-count > 0) {
                 root.bulk("clear");
+                return accept;
+            }
+            if (event.text == "?") {
+                root.help-open = true;
                 return accept;
             }
             if (event.text == "/") {
@@ -1512,6 +1528,94 @@ export component AppWindow inherits Window {
                 clicked => {
                     root.save-ai-style(root.ai-style);
                 }
+            }
+        }
+    }
+
+    // Confirmación de borrado definitivo
+    if root.confirm-open: Dialog {
+        title: "Eliminar para siempre";
+        panel-width: 440px;
+        close => {
+            root.confirm-open = false;
+            keys.focus();
+        }
+        Text {
+            text: root.confirm-text;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Pill {
+                text: "Cancelar";
+                clicked => {
+                    root.confirm-open = false;
+                    keys.focus();
+                }
+            }
+            Pill {
+                text: "Eliminar";
+                icon: Icons.delete;
+                primary: true;
+                clicked => {
+                    root.confirm-open = false;
+                    keys.focus();
+                    root.confirm-accept();
+                }
+            }
+        }
+    }
+
+    // Ayuda de atajos
+    if root.help-open: Dialog {
+        title: "Atajos de teclado";
+        panel-width: 520px;
+        close => {
+            root.help-open = false;
+            keys.focus();
+        }
+        for row in [
+            { k: "j  k  o flechas", d: "Siguiente o anterior" },
+            { k: "c", d: "Redactar" },
+            { k: "/", d: "Buscar" },
+            { k: "r", d: "Responder" },
+            { k: "a", d: "Responder a todos" },
+            { k: "f", d: "Reenviar" },
+            { k: "e", d: "Archivar" },
+            { k: "#  o  Supr", d: "Eliminar" },
+            { k: "s", d: "Destacar" },
+            { k: "u", d: "Marcar como no leído" },
+            { k: "!", d: "Spam" },
+            { k: "Ctrl + clic", d: "Marcar o desmarcar un correo" },
+            { k: "Mayús + clic", d: "Marcar un tramo de correos" },
+            { k: "Esc", d: "Cerrar, quitar la selección o limpiar la búsqueda" },
+            { k: "?", d: "Esta ayuda" },
+        ]: HorizontalLayout {
+            height: 26px;
+            spacing: 16px;
+            Rectangle {
+                width: 130px;
+                Rectangle {
+                    x: 0;
+                    width: kt.preferred-width + 14px;
+                    height: 22px;
+                    border-radius: 4px;
+                    background: Theme.chip;
+                    kt := Text {
+                        text: row.k;
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+                }
+            }
+            Text {
+                text: row.d;
+                color: Theme.text-2;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
             }
         }
     }

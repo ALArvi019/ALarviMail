@@ -101,6 +101,10 @@ pub struct Config {
     /// Idioma al que se traduce.
     #[serde(default = "default_translate_to")]
     pub translate_to: String,
+    /// Espacio máximo para cuerpos de mensajes en la caché, en MB. Los más
+    /// antiguos se olvidan y se vuelven a descargar si se abren.
+    #[serde(default = "default_cache_mb")]
+    pub cache_body_mb: u64,
     /// Segundos de espera antes de enviar, para poder cancelar. 0 envía al momento.
     #[serde(default = "default_send_delay")]
     pub send_delay: u32,
@@ -109,6 +113,10 @@ pub struct Config {
     pub recipient_lists: Vec<RecipientList>,
     #[serde(default)]
     pub accounts: Vec<Account>,
+}
+
+fn default_cache_mb() -> u64 {
+    300
 }
 
 fn default_send_delay() -> u32 {
@@ -153,6 +161,7 @@ impl Default for Config {
             translate_to: default_translate_to(),
             recipient_lists: vec![],
             send_delay: default_send_delay(),
+            cache_body_mb: default_cache_mb(),
             accounts: vec![],
         }
     }

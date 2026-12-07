@@ -18,7 +18,19 @@ pub fn open_url(url: &str) {
 /// devuelve su salida. Se usa para filtros externos como la traducción.
 pub fn run_filter(cmd: &str, input: &str) -> Result<String, String> {
     use std::io::Write;
+    // Lanzada desde el menú, la app hereda un PATH corto: se añaden las
+    // carpetas de programas del usuario.
+    let mut path = std::env::var("PATH").unwrap_or_default();
+    if let Some(home) = dirs::home_dir() {
+        for d in [".local/bin", "bin", ".cargo/bin"] {
+            let d = home.join(d);
+            if !path.split(':').any(|p| std::path::Path::new(p) == d) {
+                path = format!("{}:{path}", d.display());
+            }
+        }
+    }
     let mut child = Command::new("sh")
+        .env("PATH", path)
         .arg("-c")
         .arg(cmd)
         .stdin(Stdio::piped())

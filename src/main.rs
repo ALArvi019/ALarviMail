@@ -1,6 +1,7 @@
 //! ALarviMail: cliente de correo nativo para Linux, ligero y con estilo Gmail.
 
 mod config;
+mod instance;
 mod mail;
 mod oauth;
 mod rich;
@@ -42,6 +43,18 @@ fn tone_for(s: &str) -> slint::Color {
         h = (h ^ b as u32).wrapping_mul(16777619);
     }
     parse_color(TONES[(h % TONES.len() as u32) as usize])
+}
+
+/// «Cliente: Ana, Luis y 3 más», para elegir la lista al redactar.
+fn list_label(l: &config::RecipientList) -> SharedString {
+    let people: Vec<String> = util::parse_addresses(&l.to)
+        .into_iter()
+        .chain(util::parse_addresses(&l.cc))
+        .map(|(n, a)| if n.is_empty() { a } else { n.split_whitespace().next().unwrap_or(&n).to_string() })
+        .collect();
+    let shown = people.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    let more = people.len().saturating_sub(3);
+    if more > 0 { format!("{}: {shown} y {more} más", l.name) } else { format!("{}: {shown}", l.name) }.into()
 }
 
 /// Añade a una lista de direcciones las de `extra` que aún no estén.
@@ -108,6 +121,8 @@ struct State {
     /// Mensajes marcados para acciones en lote, y el último clic para Mayús.
     checked: Vec<i64>,
     anchor: Option<i64>,
+    /// Mensajes pendientes de confirmar su borrado definitivo.
+    pending_delete: Vec<i64>,
     /// Por cuenta: última sincronización correcta y si la última vez falló.
     synced: HashMap<String, i64>,
     /// Cuenta atrás del envío en curso.
@@ -494,6 +509,31 @@ impl State {
         self.sync_checked();
     }
 
+    fn in_trash_or_junk(&self, id: i64) -> bool {
+        let Some(full) = store::get_full(&self.db, id) else { return false };
+        store::list_folders(&self.db, &full.row.account)
+            .ok()
+            .and_then(|l| l.into_iter().find(|(n, _)| *n == full.row.folder))
+            .is_some_and(|(_, role)| role == "trash" || role == "junk")
+    }
+
+    /// Mensaje de otra instancia: traer la ventana al frente o abrir un mailto:.
+    fn remote(&mut self, msg: &str) {
+        let ui = self.ui();
+        ui.window().set_minimized(false);
+        let _ = ui.show();
+        if let Some(m) = instance::parse_mailto(msg) {
+            let acc = self.account.clone();
+            self.open_compose(&acc, "Mensaje nuevo", &m.to, &m.cc, &m.subject, &m.body, ComposeCtx::default());
+            if let Some(cw) = self.cwh() {
+                if !m.bcc.is_empty() {
+                    cw.set_c_bcc(m.bcc.into());
+                    cw.set_c_show_cc(true);
+                }
+            }
+        }
+    }
+
     /// Mensajes a los que afecta una acción: los marcados o el abierto.
     fn targets(&self) -> Vec<i64> {
         if self.checked.is_empty() {
@@ -535,6 +575,22 @@ impl State {
             }
             role => {
                 let ids = self.targets();
+                // Borrar lo que ya está en la papelera o en spam es para siempre: se pregunta antes.
+                if role == "trash" {
+                    let permanent = ids.iter().filter(|id| self.in_trash_or_junk(**id)).count();
+                    if permanent > 0 {
+                        let text = if permanent == 1 {
+                            "El mensaje se borrará del servidor y no se podrá recuperar.".to_string()
+                        } else {
+                            format!("{permanent} mensajes se borrarán del servidor y no se podrán recuperar.")
+                        };
+                        self.pending_delete = ids;
+                        let ui = self.ui();
+                        ui.set_confirm_text(text.into());
+                        ui.set_confirm_open(true);
+                        return;
+                    }
+                }
                 self.checked.clear();
                 self.move_ids(&ids, role);
                 self.sync_checked();
@@ -818,7 +874,7 @@ impl State {
         cw.invoke_apply_theme(self.is_dark());
         let from: Vec<SharedString> = self.cfg.accounts.iter().map(|a| a.email.clone().into()).collect();
         cw.set_from_options(ModelRc::new(VecModel::from(from)));
-        let groups: Vec<SharedString> = self.cfg.recipient_lists.iter().map(|l| l.name.clone().into()).collect();
+        let groups: Vec<SharedString> = self.cfg.recipient_lists.iter().map(list_label).collect();
         cw.set_groups(ModelRc::new(VecModel::from(groups)));
         cw.set_ai_available(self.cfg.ai_enabled());
         cw.on_send(|| {
@@ -891,6 +947,15 @@ impl State {
         cw.on_recipients_edited(|field, text| {
             with(|s| {
                 let Some(cw) = s.cwh() else { return };
+                // Un salto de línea pegado se convierte en coma.
+                if text.contains('\n') {
+                    let clean: SharedString = text.replace("\r", "").replace('\n', ", ").into();
+                    match field.as_str() {
+                        "cc" => cw.set_c_cc(clean),
+                        "bcc" => cw.set_c_bcc(clean),
+                        _ => cw.set_c_to(clean),
+                    }
+                }
                 let last = text.rsplit(',').next().unwrap_or("").trim().to_string();
                 let sugg: Vec<SharedString> = if last.chars().count() >= 2 && !last.contains('>') {
                     let own: Vec<String> = s.cfg.accounts.iter().map(|a| a.email.clone()).collect();
@@ -957,7 +1022,7 @@ impl State {
 
     fn refresh_compose_groups(&self) {
         if let Some(cw) = &self.cw {
-            let groups: Vec<SharedString> = self.cfg.recipient_lists.iter().map(|l| l.name.clone().into()).collect();
+            let groups: Vec<SharedString> = self.cfg.recipient_lists.iter().map(list_label).collect();
             cw.set_groups(ModelRc::new(VecModel::from(groups)));
         }
     }
@@ -1481,6 +1546,12 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::var_os("SLINT_BACKEND").is_none() {
         std::env::set_var("SLINT_BACKEND", "winit-software");
     }
+    // Lo que trae la línea de órdenes: un enlace mailto: del navegador o nada.
+    let mailto = std::env::args().find(|a| a.to_ascii_lowercase().starts_with("mailto:"));
+    let offline = std::env::args().any(|a| a == "--offline");
+    if !offline && instance::forward(mailto.as_deref().unwrap_or("mostrar")) {
+        return Ok(());
+    }
     let cfg = Config::load();
     let db = match store::open() {
         Ok(db) => db,
@@ -1524,6 +1595,7 @@ fn main() -> Result<(), slint::PlatformError> {
         cw: None,
         checked: Vec::new(),
         anchor: None,
+        pending_delete: Vec::new(),
         synced: HashMap::new(),
         send_timer: None,
         send_left: 0,
@@ -1538,7 +1610,7 @@ fn main() -> Result<(), slint::PlatformError> {
         s.refresh_accounts();
         s.refresh_all();
         // --offline: solo la caché, sin conectar (útil para probar la interfaz).
-        if !std::env::args().any(|a| a == "--offline") {
+        if !offline {
             s.start_workers();
         }
     });
@@ -1719,6 +1791,14 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.on_row_clicked(|id, shift, ctrl| {
         with(|s| s.row_clicked(id as i64, shift, ctrl));
+    });
+    ui.on_confirm_accept(|| {
+        with(|s| {
+            let ids = std::mem::take(&mut s.pending_delete);
+            s.checked.clear();
+            s.move_ids(&ids, "trash");
+            s.sync_checked();
+        });
     });
     ui.on_bulk(|action| {
         with(|s| s.bulk(&action));
@@ -1940,7 +2020,26 @@ fn main() -> Result<(), slint::PlatformError> {
         with(|s| s.remove_account());
     });
 
+    // Recorte de la caché en un hilo corto con su propia conexión, al arrancar.
+    {
+        let max = with(|s| s.cfg.cache_body_mb).unwrap_or(300) * 1024 * 1024;
+        let _ = std::thread::Builder::new().name("recorte".into()).stack_size(256 * 1024).spawn(move || {
+            if let Ok(c) = store::open() {
+                let _ = store::prune_bodies(&c, max);
+            }
+        });
+    }
+    if !offline {
+        instance::listen(|msg| {
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|s| s.remote(&msg));
+            });
+        });
+    }
     ui.show()?;
+    if let Some(uri) = mailto {
+        with(|s| s.remote(&uri));
+    }
     slint::run_event_loop()?;
     with(|s| {
         for tx in s.workers.values() {

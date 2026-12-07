@@ -119,6 +119,7 @@ pub fn attachment_bytes(raw: &[u8], index: usize) -> Option<Vec<u8>> {
     out
 }
 
+#[derive(Clone, Default)]
 pub struct Outgoing {
     pub from_name: String,
     pub from_addr: String,
@@ -175,6 +176,40 @@ fn text_to_html(t: &str) -> String {
         out.push_str(&crate::util::html_escape(line));
     }
     out
+}
+
+/// Borrador en bruto para guardarlo en el servidor. Puede no tener
+/// destinatarios: se construye con uno provisional y se quita la cabecera.
+#[allow(dead_code)]
+pub fn build_draft(o: &Outgoing) -> Result<Vec<u8>, String> {
+    let empty = o.to.trim().is_empty() && o.cc.trim().is_empty() && o.bcc.trim().is_empty();
+    if !empty {
+        return build(o).map(|m| m.formatted());
+    }
+    let mut tmp = o.clone();
+    tmp.to = o.from_addr.clone();
+    let raw = build(&tmp)?.formatted();
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let mut out = String::with_capacity(raw.len());
+    let mut skipping = false;
+    for line in head.split("\r\n") {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if !skipping {
+                out.push_str(line);
+                out.push_str("\r\n");
+            }
+            continue;
+        }
+        skipping = line.to_ascii_lowercase().starts_with("to:");
+        if !skipping {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("\r\n");
+    out.push_str(body);
+    Ok(out.into_bytes())
 }
 
 pub fn build(o: &Outgoing) -> Result<lettre::Message, String> {

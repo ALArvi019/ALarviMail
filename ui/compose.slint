@@ -13,23 +13,33 @@ component AddrLine inherits HorizontalLayout {
     public function focus-input() {
         inp.focus();
     }
-    height: 38px;
+    // Crece en líneas según el ancho de la ventana, para ver todas las direcciones.
+    min-height: 38px;
     spacing: 8px;
+    padding-top: 9px;
+    padding-bottom: 9px;
     Text {
         text: root.label;
         color: Theme.text-2;
-        vertical-alignment: center;
+        vertical-alignment: top;
         width: 44px;
     }
     inp := TextInput {
         horizontal-stretch: 1;
         text <=> root.text;
-        vertical-alignment: center;
         color: Theme.text;
-        single-line: true;
+        single-line: false;
+        wrap: word-wrap;
         selection-background-color: Theme.accent.with-alpha(0.35);
         edited => {
             root.edited(self.text);
+        }
+        key-pressed(event) => {
+            // Intro no mete saltos de línea en una lista de direcciones.
+            if (event.text == Key.Return) {
+                return accept;
+            }
+            return reject;
         }
     }
     @children
@@ -174,16 +184,40 @@ export component ComposeWindow inherits Window {
                     color: Theme.text-2;
                     font-size: 12px;
                 }
-                HorizontalLayout {
-                    height: 32px;
-                    spacing: 6px;
-                    alignment: start;
-                    for g[i] in root.groups: Chip {
-                        text: g;
-                        icon: Icons.group;
-                        clicked => {
-                            root.pick-group(i);
-                            root.show-groups = false;
+                // Una por línea y con desplazamiento si hay muchas.
+                Flickable {
+                    height: min(groups-col.preferred-height, 168px);
+                    content-height: groups-col.preferred-height;
+                    groups-col := VerticalLayout {
+                        spacing: 2px;
+                        for g[i] in root.groups: Rectangle {
+                            height: 30px;
+                            border-radius: 6px;
+                            background: g-ta.has-hover ? Theme.hover : Theme.chip;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                spacing: 8px;
+                                Icon {
+                                    y: (parent.height - self.height) / 2;
+                                    d: Icons.group;
+                                    size: 16px;
+                                }
+                                Text {
+                                    text: g;
+                                    color: Theme.text;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            g-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.pick-group(i);
+                                    root.show-groups = false;
+                                }
+                            }
                         }
                     }
                 }

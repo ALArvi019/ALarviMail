@@ -4,6 +4,7 @@
 #   packaging/install.sh               compila e instala en ~/.local
 #   packaging/install.sh --uninstall   retira lo instalado
 #   PREFIX=/otra/ruta packaging/install.sh
+#   ALARVIMAIL_MAILTO=1 packaging/install.sh   además abre los mailto: con ALarviMail
 #
 # Copia el binario, la entrada del menú de aplicaciones y el icono. No toca la
 # configuración ni el correo guardado en ~/.config y ~/.local/share/alarvimail.
@@ -53,6 +54,17 @@ rm -f "$apps/alarvimail.desktop"
 sed "s|^Exec=.*|Exec=$bin %U|" "$root/packaging/$app_id.desktop" > "$desktop"
 
 refresh_caches
+# Abrir los enlaces mailto: con ALarviMail si no hay otro programa elegido, o
+# siempre con ALARVIMAIL_MAILTO=1.
+if command -v xdg-mime >/dev/null; then
+  current="$(xdg-mime query default x-scheme-handler/mailto 2>/dev/null || true)"
+  if [ -z "$current" ] || [ "${ALARVIMAIL_MAILTO:-0}" = "1" ]; then
+    xdg-mime default "$app_id.desktop" x-scheme-handler/mailto
+    echo "Los enlaces mailto: se abren con ALarviMail."
+  elif [ "$current" != "$app_id.desktop" ]; then
+    echo "Los enlaces mailto: los abre $current. Para usar ALarviMail: ALARVIMAIL_MAILTO=1 $0"
+  fi
+fi
 echo "ALarviMail instalado en $bin."
 case ":$PATH:" in
   *":$(dirname "$bin"):"*) ;;

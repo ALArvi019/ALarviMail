@@ -696,6 +696,38 @@ pub fn contacts(c: &Connection, prefix: &str, own: &[String], limit: usize) -> V
     v.into_iter().take(limit).map(|x| x.0).collect()
 }
 
+/// Deja los cuerpos guardados por debajo de `max_bytes`: se conservan los de
+/// los mensajes más recientes y se olvidan los demás, que se vuelven a
+/// descargar si se abren. Devuelve cuántos se han olvidado.
+pub fn prune_bodies(c: &Connection, max_bytes: u64) -> rusqlite::Result<usize> {
+    let mut st = c.prepare(
+        "SELECT id, COALESCE(length(body_text),0) + COALESCE(length(body_html),0) FROM messages
+         WHERE body_text IS NOT NULL OR body_html IS NOT NULL ORDER BY date DESC",
+    )?;
+    let mut used: u64 = 0;
+    let mut drop: Vec<i64> = Vec::new();
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (id, size) = row?;
+        used += size.max(0) as u64;
+        if used > max_bytes {
+            drop.push(id);
+        }
+    }
+    if drop.is_empty() {
+        return Ok(0);
+    }
+    let tx = c.unchecked_transaction()?;
+    {
+        let mut up = tx.prepare("UPDATE messages SET body_text=NULL, body_html=NULL, attach_meta=NULL WHERE id=?1")?;
+        for id in &drop {
+            up.execute(params![id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(drop.len())
+}
+
 pub fn forget_account(c: &Connection, account: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM messages WHERE account=?1", params![account])?;
     c.execute("DELETE FROM folders WHERE account=?1", params![account])?;
@@ -747,6 +779,26 @@ mod tests {
         assert_eq!(run("in:trash informe"), vec!["Informe viejo"]);
         assert!(run("-informe from:luis").contains(&"Comida".to_string()));
         assert_eq!(run("informe -mensual").len(), 0);
+    }
+
+    #[test]
+    fn recorta_cuerpos() {
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        for i in 0..10u32 {
+            let h = Header { uid: i + 1, subject: format!("m{i}"), date: i as i64, ..Default::default() };
+            insert_header(&c, "a", "INBOX", &h).unwrap();
+        }
+        c.execute("UPDATE messages SET body_text = printf('%.100c', 'x')", []).unwrap();
+        // Caben 3 cuerpos de 100 bytes: se quedan los 3 más recientes.
+        assert_eq!(prune_bodies(&c, 350).unwrap(), 7);
+        let kept: Vec<i64> = c
+            .prepare("SELECT date FROM messages WHERE body_text IS NOT NULL ORDER BY date")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        assert_eq!(kept, vec![7, 8, 9]);
     }
 
     #[test]

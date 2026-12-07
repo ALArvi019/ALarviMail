@@ -55,6 +55,7 @@ Medido en un portátil con KDE en X11, versión release: unos 30 MB de RSS en to
 | `Esc` | Cerrar diálogo, quitar la selección o limpiar la búsqueda |
 | Ctrl + clic | Marcar o desmarcar un correo |
 | Mayús + clic | Marcar un tramo de correos |
+| `?` | Ayuda de atajos |
 
 ## Búsqueda
 
@@ -150,7 +151,8 @@ send_delay = 15          # segundos de espera antes de enviar, 0 para enviar al 
 translate_to = "español" # idioma al que se traduce
 
 # IA opcional. El comando recibe la petición completa por la entrada estándar y
-# devuelve el texto por la salida. Sirve cualquier herramienta de línea de
+# devuelve el texto por la salida. Se ejecuta con ~/.local/bin y ~/bin en el
+# PATH, aunque la app se abra desde el menú. Sirve cualquier herramienta de línea de
 # comandos que haga eso con el modelo que prefieras.
 ai_command = "mi-ia --modelo barato"
 ai_style = "Tono cordial y frases cortas."   # indicaciones que la IA respeta al redactar y revisar
