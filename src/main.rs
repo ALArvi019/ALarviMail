@@ -110,16 +110,109 @@ fn schedule_time(opt: i32) -> i64 {
     }
 }
 
+/// Una dirección como se escribe en la cabecera, con el nombre entre
+/// comillas si lleva comas.
+fn format_address(name: &str, addr: &str) -> String {
+    if name.is_empty() {
+        addr.to_string()
+    } else if name.contains([',', ';', '"']) {
+        format!("\"{}\" <{addr}>", name.replace('"', ""))
+    } else {
+        format!("{name} <{addr}>")
+    }
+}
+
+fn join_addresses(list: &[(String, String)]) -> String {
+    if list.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = list.iter().map(|(n, a)| format_address(n, a)).collect();
+    format!("{}, ", parts.join(", "))
+}
+
+/// Direcciones en minúsculas, para comparar listas sin fijarse en el orden.
+fn address_set(s: &str) -> std::collections::BTreeSet<String> {
+    util::parse_addresses(s).into_iter().map(|(_, a)| a.to_lowercase()).collect()
+}
+
+fn valid_address(a: &str) -> bool {
+    match a.split_once('@') {
+        Some((user, host)) => !user.is_empty() && host.contains('.') && !host.ends_with('.') && !a.contains(char::is_whitespace),
+        None => false,
+    }
+}
+
+/// Personas de un campo Para, Cc o Cco, para pintarlas como chips.
+fn address_chips(s: &str) -> Vec<AddrChip> {
+    util::parse_addresses(s)
+        .into_iter()
+        .map(|(name, addr)| AddrChip {
+            initial: initial_of(if name.is_empty() { &addr } else { &name }).into(),
+            tone: tone_for(&addr.to_lowercase()),
+            valid: valid_address(&addr),
+            name: name.into(),
+            addr: addr.into(),
+        })
+        .collect()
+}
+
+fn compose_field(cw: &ComposeWindow, field: &str) -> String {
+    match field {
+        "cc" => cw.get_c_cc(),
+        "bcc" => cw.get_c_bcc(),
+        _ => cw.get_c_to(),
+    }
+    .to_string()
+}
+
+fn compose_field_set(cw: &ComposeWindow, field: &str, v: &str) {
+    match field {
+        "cc" => cw.set_c_cc(v.into()),
+        "bcc" => cw.set_c_bcc(v.into()),
+        _ => cw.set_c_to(v.into()),
+    }
+}
+
+fn compose_draft(cw: &ComposeWindow, field: &str) -> String {
+    match field {
+        "cc" => cw.get_c_cc_draft(),
+        "bcc" => cw.get_c_bcc_draft(),
+        _ => cw.get_c_to_draft(),
+    }
+    .to_string()
+}
+
+fn compose_draft_set(cw: &ComposeWindow, field: &str, v: &str) {
+    match field {
+        "cc" => cw.set_c_cc_draft(v.into()),
+        "bcc" => cw.set_c_bcc_draft(v.into()),
+        _ => cw.set_c_to_draft(v.into()),
+    }
+}
+
+/// Convierte lo escrito en el campo en chips.
+fn commit_draft(cw: &ComposeWindow, field: &str) {
+    let draft = compose_draft(cw, field);
+    if !draft.trim().is_empty() {
+        compose_field_set(cw, field, &merge_addresses(&compose_field(cw, field), &draft));
+    }
+    compose_draft_set(cw, field, "");
+}
+
+/// El campo entero: los chips más lo que aún se está escribiendo.
+fn compose_full(cw: &ComposeWindow, field: &str) -> String {
+    merge_addresses(&compose_field(cw, field), &compose_draft(cw, field))
+}
+
 /// Añade a una lista de direcciones las de `extra` que aún no estén.
 fn merge_addresses(current: &str, extra: &str) -> String {
-    let mut out: Vec<String> = current.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-    let have = |out: &Vec<String>, a: &str| out.iter().any(|o| o.to_lowercase().contains(&a.to_lowercase()));
+    let mut out = util::parse_addresses(current);
     for (name, addr) in util::parse_addresses(extra) {
-        if !have(&out, &addr) {
-            out.push(if name.is_empty() { addr } else { format!("{name} <{addr}>") });
+        if !out.iter().any(|(_, a)| a.eq_ignore_ascii_case(&addr)) {
+            out.push((name, addr));
         }
     }
-    if out.is_empty() { String::new() } else { format!("{}, ", out.join(", ")) }
+    join_addresses(&out)
 }
 
 /// Markdown de `rich` a texto con estilos. Si Slint no lo acepta, texto plano.
@@ -152,6 +245,11 @@ struct State {
     ui: slint::Weak<AppWindow>,
     /// Tema oscuro aplicado ahora mismo.
     dark: bool,
+    /// Lista de destinatarios elegida al redactar, para avisar si se cambia.
+    compose_list: Option<usize>,
+    /// Lo que se iba a hacer cuando saltó el aviso de lista cambiada:
+    /// -1 enviar, otro valor programar con esa opción.
+    after_list: Option<i32>,
     cfg: Config,
     db: rusqlite::Connection,
     workers: HashMap<String, Sender<Cmd>>,
@@ -1151,6 +1249,12 @@ impl State {
         ui.set_c_to(to.into());
         ui.set_c_cc(cc.into());
         ui.set_c_bcc("".into());
+        ui.set_c_to_draft("".into());
+        ui.set_c_cc_draft("".into());
+        ui.set_c_bcc_draft("".into());
+        ui.set_list_changed_name("".into());
+        self.compose_list = None;
+        self.after_list = None;
         ui.set_c_show_cc(!cc.is_empty());
         ui.set_c_subject(subject.into());
         ui.set_c_body(body.into());
@@ -1193,7 +1297,11 @@ impl State {
         cw.set_groups(ModelRc::new(VecModel::from(groups)));
         cw.set_ai_available(self.cfg.ai_enabled());
         cw.on_send(|| {
-            with(|s| s.send());
+            with(|s| {
+                if !s.ask_list(-1) {
+                    s.send();
+                }
+            });
         });
         // Ficheros soltados sobre la ventana: se adjuntan (X11; winit aún no lo da en Wayland).
         {
@@ -1228,6 +1336,9 @@ impl State {
         });
         cw.on_schedule(|opt| {
             with(|s| {
+                if s.ask_list(opt) {
+                    return;
+                }
                 let due = schedule_time(opt);
                 if let Err(e) = s.queue_current(due) {
                     if let Some(cw) = s.cwh() {
@@ -1270,19 +1381,17 @@ impl State {
         cw.on_from_changed(|_| {
             with(|s| s.update_signature_preview());
         });
+        cw.on_split_addresses(|text| ModelRc::new(VecModel::from(address_chips(&text))));
         cw.on_recipients_edited(|field, text| {
             with(|s| {
                 let Some(cw) = s.cwh() else { return };
-                // Un salto de línea pegado se convierte en coma.
-                if text.contains('\n') {
-                    let clean: SharedString = text.replace("\r", "").replace('\n', ", ").into();
-                    match field.as_str() {
-                        "cc" => cw.set_c_cc(clean),
-                        "bcc" => cw.set_c_bcc(clean),
-                        _ => cw.set_c_to(clean),
-                    }
+                // Coma, punto y coma o salto de línea cierran la persona escrita.
+                if let Some(i) = text.rfind([',', ';', '\n']) {
+                    let (head, tail) = text.split_at(i);
+                    compose_field_set(&cw, &field, &merge_addresses(&compose_field(&cw, &field), head));
+                    compose_draft_set(&cw, &field, tail[1..].trim_start());
                 }
-                let last = text.rsplit(',').next().unwrap_or("").trim().to_string();
+                let last = compose_draft(&cw, &field).trim().to_string();
                 let sugg: Vec<SharedString> = if last.chars().count() >= 2 && !last.contains('>') {
                     let own: Vec<String> = s.cfg.accounts.iter().map(|a| a.email.clone()).collect();
                     store::contacts(&s.db, &last, &own, 6).into_iter().map(Into::into).collect()
@@ -1293,26 +1402,41 @@ impl State {
                 cw.set_c_suggestions(ModelRc::new(VecModel::from(sugg)));
             });
         });
+        cw.on_commit_recipient(|field| {
+            with(|s| {
+                let Some(cw) = s.cwh() else { return };
+                commit_draft(&cw, &field);
+                cw.set_c_suggestions(ModelRc::default());
+            });
+        });
+        cw.on_remove_recipient(|field, i| {
+            with(|s| {
+                let Some(cw) = s.cwh() else { return };
+                let mut list = util::parse_addresses(&compose_field(&cw, &field));
+                if (i as usize) < list.len() {
+                    list.remove(i as usize);
+                }
+                compose_field_set(&cw, &field, &join_addresses(&list));
+            });
+        });
+        cw.on_edit_recipient(|field, i| {
+            with(|s| {
+                let Some(cw) = s.cwh() else { return };
+                commit_draft(&cw, &field);
+                let mut list = util::parse_addresses(&compose_field(&cw, &field));
+                if (i as usize) < list.len() {
+                    let (n, a) = list.remove(i as usize);
+                    compose_field_set(&cw, &field, &join_addresses(&list));
+                    compose_draft_set(&cw, &field, &format_address(&n, &a));
+                }
+            });
+        });
         cw.on_pick_suggestion(|choice| {
             with(|s| {
                 let Some(cw) = s.cwh() else { return };
                 let field = cw.get_c_suggest_field().to_string();
-                let current = match field.as_str() {
-                    "cc" => cw.get_c_cc(),
-                    "bcc" => cw.get_c_bcc(),
-                    _ => cw.get_c_to(),
-                }
-                .to_string();
-                let mut parts: Vec<String> = current.split(',').map(|p| p.trim().to_string()).collect();
-                parts.pop();
-                parts.retain(|p| !p.is_empty());
-                parts.push(choice.to_string());
-                let joined = format!("{}, ", parts.join(", "));
-                match field.as_str() {
-                    "cc" => cw.set_c_cc(joined.into()),
-                    "bcc" => cw.set_c_bcc(joined.into()),
-                    _ => cw.set_c_to(joined.into()),
-                }
+                compose_field_set(&cw, &field, &merge_addresses(&compose_field(&cw, &field), &choice));
+                compose_draft_set(&cw, &field, "");
                 cw.set_c_suggestions(ModelRc::default());
             });
         });
@@ -1320,12 +1444,20 @@ impl State {
             with(|s| {
                 let Some(cw) = s.cwh() else { return };
                 let Some(list) = s.cfg.recipient_lists.get(i as usize).cloned() else { return };
+                // Con dos listas mezcladas ya no se puede comparar con ninguna.
+                s.compose_list = match s.compose_list {
+                    None if cw.get_c_to().trim().is_empty() && cw.get_c_cc().trim().is_empty() => Some(i as usize),
+                    _ => None,
+                };
                 cw.set_c_to(merge_addresses(&cw.get_c_to(), &list.to).into());
                 if !list.cc.trim().is_empty() {
                     cw.set_c_cc(merge_addresses(&cw.get_c_cc(), &list.cc).into());
                     cw.set_c_show_cc(true);
                 }
             });
+        });
+        cw.on_list_decision(|d| {
+            with(|s| s.list_decision(d));
         });
         cw.on_ai_write(|| {
             with(|s| s.ai_run(false));
@@ -1444,7 +1576,7 @@ impl State {
             if !subject.trim().is_empty() {
                 p.push_str(&format!("\n{subj_l}: {subject}\n"));
             }
-            let to = cw.get_c_to().to_string();
+            let to = compose_full(&cw, "to");
             if !to.trim().is_empty() {
                 p.push_str(&format!("{to_l}: {to}\n"));
             }
@@ -1652,6 +1784,94 @@ impl State {
         self.send_timer = Some(timer);
     }
 
+    /// Si se eligió una lista y se ha cambiado, pregunta qué hacer con ella
+    /// antes de `action` (-1 enviar, otro valor programar). Devuelve si ha preguntado.
+    fn ask_list(&mut self, action: i32) -> bool {
+        let Some(cw) = self.cwh() else { return false };
+        let Some(list) = self.compose_list.and_then(|i| self.cfg.recipient_lists.get(i)) else { return false };
+        let (to, cc) = (compose_full(&cw, "to"), compose_full(&cw, "cc"));
+        if address_set(&to) == address_set(&list.to) && address_set(&cc) == address_set(&list.cc) {
+            return false;
+        }
+        let name_of = |s: &str, a: &str| {
+            util::parse_addresses(s).into_iter().find(|(_, x)| x.eq_ignore_ascii_case(a)).map(|(n, x)| if n.is_empty() { x } else { n })
+        };
+        let before: std::collections::BTreeSet<String> = address_set(&list.to).union(&address_set(&list.cc)).cloned().collect();
+        let now: std::collections::BTreeSet<String> = address_set(&to).union(&address_set(&cc)).cloned().collect();
+        let all_now = format!("{to}, {cc}");
+        let all_before = format!("{}, {}", list.to, list.cc);
+        let added: Vec<String> = now.difference(&before).filter_map(|a| name_of(&all_now, a)).collect();
+        let removed: Vec<String> = before.difference(&now).filter_map(|a| name_of(&all_before, a)).collect();
+        let mut diff = Vec::new();
+        if !added.is_empty() {
+            diff.push(tf("Añadidos: {}.", &[&added.join(", ")]));
+        }
+        if !removed.is_empty() {
+            diff.push(tf("Quitados: {}.", &[&removed.join(", ")]));
+        }
+        if diff.is_empty() {
+            diff.push(t("Las mismas personas, cambiadas entre Para y Cc.").to_string());
+        }
+        cw.set_list_changed_diff(diff.join(" ").into());
+        cw.set_new_list_name(format!("{} 2", list.name).into());
+        cw.set_list_changed_name(list.name.clone().into());
+        self.after_list = Some(action);
+        true
+    }
+
+    /// Respuesta al aviso de lista cambiada: 0 actualizarla, 1 crear otra,
+    /// 2 dejarla como estaba, 3 volver a la original, 4 seguir editando.
+    fn list_decision(&mut self, d: i32) {
+        let Some(cw) = self.cwh() else { return };
+        cw.set_list_changed_name("".into());
+        let action = self.after_list.take();
+        if d == 4 {
+            return;
+        }
+        let Some(i) = self.compose_list.take() else { return };
+        let (to, cc) = (compose_full(&cw, "to"), compose_full(&cw, "cc"));
+        match d {
+            0 => {
+                if let Some(l) = self.cfg.recipient_lists.get_mut(i) {
+                    l.to = to.trim_end_matches([',', ' ']).to_string();
+                    l.cc = cc.trim_end_matches([',', ' ']).to_string();
+                }
+            }
+            1 => {
+                let name = cw.get_new_list_name().trim().to_string();
+                let name = if name.is_empty() { format!("{} 2", self.cfg.recipient_lists[i].name) } else { name };
+                self.cfg.recipient_lists.push(config::RecipientList {
+                    name,
+                    to: to.trim_end_matches([',', ' ']).to_string(),
+                    cc: cc.trim_end_matches([',', ' ']).to_string(),
+                });
+            }
+            3 => {
+                let l = self.cfg.recipient_lists[i].clone();
+                cw.set_c_to(merge_addresses("", &l.to).into());
+                cw.set_c_cc(merge_addresses("", &l.cc).into());
+                cw.set_c_to_draft("".into());
+                cw.set_c_cc_draft("".into());
+            }
+            _ => {}
+        }
+        if d == 0 || d == 1 {
+            if let Err(e) = self.cfg.save() {
+                cw.set_c_error(tf("No se pudo guardar la configuración: {}", &[&e.to_string()]).into());
+            }
+            self.refresh_compose_groups();
+        }
+        match action {
+            Some(-1) => self.send(),
+            Some(opt) => {
+                if let Err(e) = self.queue_current(schedule_time(opt)) {
+                    cw.set_c_error(e.into());
+                }
+            }
+            None => {}
+        }
+    }
+
     fn cancel_send(&mut self) {
         self.send_timer = None;
         self.send_left = 0;
@@ -1666,9 +1886,9 @@ impl State {
         Ok(mail::Outgoing {
             from_name,
             from_addr,
-            to: ui.get_c_to().to_string(),
-            cc: ui.get_c_cc().to_string(),
-            bcc: ui.get_c_bcc().to_string(),
+            to: compose_full(&ui, "to"),
+            cc: compose_full(&ui, "cc"),
+            bcc: compose_full(&ui, "bcc"),
             subject: ui.get_c_subject().to_string(),
             body: ui.get_c_body().to_string(),
             signature_html: if ui.get_c_signature() { acc.signature_html.clone() } else { String::new() },
@@ -2088,6 +2308,8 @@ fn main() -> Result<(), slint::PlatformError> {
         translation: None,
         show_translation: false,
         dark: false,
+        compose_list: None,
+        after_list: None,
         cw: None,
         checked: Vec::new(),
         anchor: None,
@@ -2758,4 +2980,23 @@ fn main() -> Result<(), slint::PlatformError> {
     // Margen corto para que los hilos cierren sesión IMAP limpiamente.
     std::thread::sleep(Duration::from_millis(150));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direcciones_como_chips() {
+        let m = merge_addresses("\"Pérez, Luis\" <luis@a.es>, ", "LUIS@a.es, Ana <ana@b.es>; x@c.es");
+        assert_eq!(m, "\"Pérez, Luis\" <luis@a.es>, Ana <ana@b.es>, x@c.es, ");
+        let chips = address_chips(&m);
+        assert_eq!(chips.len(), 3);
+        assert_eq!(chips[0].name, "Pérez, Luis");
+        assert_eq!(chips[1].initial, "A");
+        assert!(valid_address("x@c.es"));
+        assert!(!valid_address("ana.mal@"));
+        assert!(!valid_address("sin arroba"));
+        assert_eq!(address_set("A <A@x.es>, b@y.es"), address_set("b@Y.es, a@x.es"));
+    }
 }

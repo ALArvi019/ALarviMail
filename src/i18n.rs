@@ -74,6 +74,9 @@ pub fn t(es: &'static str) -> &'static str {
             "Offline: the email stays in the outbox and will be sent as soon as possible."
         }
         "No se pudo guardar el borrador: {}" => "Could not save the draft: {}",
+        "Añadidos: {}." => "Added: {}.",
+        "Quitados: {}." => "Removed: {}.",
+        "Las mismas personas, cambiadas entre Para y Cc." => "The same people, moved between To and Cc.",
         // Lectura
         "Abrir en Gmail" => "Open in Gmail",
         "Ver en el navegador" => "Open in the browser",

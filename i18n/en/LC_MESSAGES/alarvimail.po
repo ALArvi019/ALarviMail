@@ -555,3 +555,27 @@ msgstr " emails"
 
 msgid "Correo sobre fondo blanco"
 msgstr "Email on a white background"
+
+msgid "Has cambiado la lista «{}»"
+msgstr "You changed the list “{}”"
+
+msgid "Qué hago con la lista para los próximos envíos?"
+msgstr "What should happen to the list for future emails?"
+
+msgid "Enviar y actualizar la lista con los cambios"
+msgstr "Send and update the list with the changes"
+
+msgid "Nombre de la lista nueva"
+msgstr "Name of the new list"
+
+msgid "Enviar y crear lista nueva"
+msgstr "Send and create a new list"
+
+msgid "Enviar así y dejar la lista como estaba"
+msgstr "Send as is and keep the list unchanged"
+
+msgid "Ignorar los cambios y enviar a la lista original"
+msgstr "Ignore the changes and send to the original list"
+
+msgid "Volver al mensaje"
+msgstr "Back to the message"

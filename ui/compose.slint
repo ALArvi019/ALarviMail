@@ -1,45 +1,161 @@
 // Ventana de redacción. Es una ventana aparte, con su marco del sistema, para
 // poder moverla y seguir consultando el correo en la ventana principal.
-import { TextEdit, Palette, Switch } from "std-widgets.slint";
+import { TextEdit, LineEdit, Palette, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Tip, TipLayer, Icon, IconButton, Pill, Chip } from "widgets.slint";
 
-// Una línea de destinatarios: etiqueta y campo de texto.
+// Una persona de Para, Cc o Cco, ya separada del resto.
+export struct AddrChip {
+    name: string,
+    addr: string,
+    initial: string,
+    tone: color,
+    valid: bool,
+}
+
+// Una persona como chip: inicial en su color, nombre, dirección y una × para quitarla.
+// Al pulsarla vuelve al campo de texto para corregirla.
+component AddrChipView inherits Rectangle {
+    in property <AddrChip> chip;
+    callback remove();
+    callback edit();
+    height: 28px;
+    border-radius: 14px;
+    background: !chip.valid ? Theme.danger.with-alpha(0.14) : edit-ta.has-hover ? chip.tone.with-alpha(0.30) : chip.tone.with-alpha(0.16);
+    border-width: 1px;
+    border-color: chip.valid ? chip.tone.with-alpha(0.55) : Theme.danger;
+    edit-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.edit();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 3px;
+        padding-right: 4px;
+        spacing: 6px;
+        Rectangle {
+            y: 3px;
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: chip.valid ? chip.tone : Theme.danger;
+            Text {
+                text: chip.initial;
+                color: #ffffff;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        if chip.name != "": Text {
+            text: chip.name;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: chip.addr;
+            color: chip.valid ? Theme.text-2 : Theme.danger;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            y: 4px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: x-ta.has-hover ? Theme.hover : transparent;
+            Text {
+                text: "×";
+                color: Theme.text-2;
+                font-size: 15px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            x-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.remove();
+                }
+            }
+        }
+    }
+}
+
+// Una línea de destinatarios: etiqueta, las personas como chips en varias
+// líneas y un campo para escribir la siguiente. Coma, punto y coma o Intro la
+// convierten en chip.
 component AddrLine inherits HorizontalLayout {
     in property <string> label;
-    in-out property <string> text;
+    in property <[AddrChip]> chips;
+    in-out property <string> draft;
     callback edited(string);
+    callback commit();
+    callback remove(int);
+    callback edit(int);
     public function focus-input() {
         inp.focus();
     }
-    // Crece en líneas según el ancho de la ventana, para ver todas las direcciones.
-    min-height: 38px;
+    min-height: 40px;
     spacing: 8px;
-    padding-top: 9px;
-    padding-bottom: 9px;
-    Text {
-        text: root.label;
-        color: Theme.text-2;
-        vertical-alignment: top;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    Rectangle {
         width: 44px;
-    }
-    inp := TextInput {
-        horizontal-stretch: 1;
-        text <=> root.text;
-        color: Theme.text;
-        single-line: false;
-        wrap: word-wrap;
-        selection-background-color: Theme.accent.with-alpha(0.35);
-        edited => {
-            root.edited(self.text);
+        Text {
+            y: 0;
+            height: 28px;
+            width: parent.width;
+            text: root.label;
+            color: Theme.text-2;
+            vertical-alignment: center;
         }
-        key-pressed(event) => {
-            // Intro no mete saltos de línea en una lista de direcciones.
-            if (event.text == Key.Return) {
-                return accept;
+    }
+    FlexboxLayout {
+        horizontal-stretch: 1;
+        spacing: 6px;
+        for c[i] in root.chips: AddrChipView {
+            chip: c;
+            remove => {
+                root.remove(i);
             }
-            return reject;
+            edit => {
+                root.edit(i);
+                inp.focus();
+            }
+        }
+        inp := TextInput {
+            min-width: 160px;
+            horizontal-stretch: 1;
+            height: 28px;
+            vertical-alignment: center;
+            single-line: true;
+            text <=> root.draft;
+            color: Theme.text;
+            selection-background-color: Theme.accent.with-alpha(0.35);
+            edited => {
+                root.edited(self.text);
+            }
+            accepted => {
+                root.commit();
+            }
+            changed has-focus => {
+                if !self.has-focus && self.text != "" {
+                    root.commit();
+                }
+            }
+            key-pressed(event) => {
+                // Borrar con el campo vacío quita la última persona.
+                if event.text == Key.Backspace && self.text == "" && root.chips.length > 0 {
+                    root.remove(root.chips.length - 1);
+                    return accept;
+                }
+                return reject;
+            }
         }
     }
     @children
@@ -66,6 +182,20 @@ export component ComposeWindow inherits Window {
     in-out property <string> c-to;
     in-out property <string> c-cc;
     in-out property <string> c-bcc;
+    // Lo que se está escribiendo en cada campo, aún sin convertir en chip.
+    in-out property <string> c-to-draft;
+    in-out property <string> c-cc-draft;
+    in-out property <string> c-bcc-draft;
+    // Separa una lista de direcciones en personas.
+    pure callback split-addresses(string) -> [AddrChip];
+    callback commit-recipient(string);
+    callback remove-recipient(string, int);
+    callback edit-recipient(string, int);
+    // Se ha cambiado la lista elegida: qué hacer con ella antes de enviar.
+    in property <string> list-changed-name;
+    in property <string> list-changed-diff;
+    in-out property <string> new-list-name;
+    callback list-decision(int);
     in-out property <bool> c-show-cc;
     in-out property <string> c-subject;
     in-out property <string> c-body;
@@ -115,7 +245,7 @@ export component ComposeWindow inherits Window {
     }
 
     public function focus-start() {
-        if (root.c-to == "") {
+        if (root.c-to == "" && root.c-to-draft == "") {
             to-line.focus-input();
         } else {
             body-edit.focus();
@@ -149,9 +279,19 @@ export component ComposeWindow inherits Window {
             }
             to-line := AddrLine {
                 label: @tr("Para");
-                text <=> root.c-to;
+                chips: root.split-addresses(root.c-to);
+                draft <=> root.c-to-draft;
                 edited(t) => {
                     root.recipients-edited("to", t);
+                }
+                commit => {
+                    root.commit-recipient("to");
+                }
+                remove(i) => {
+                    root.remove-recipient("to", i);
+                }
+                edit(i) => {
+                    root.edit-recipient("to", i);
                 }
                 if root.groups.length > 0: Text {
                     text: @tr("Listas");
@@ -228,17 +368,37 @@ export component ComposeWindow inherits Window {
             if root.c-show-cc: VerticalLayout {
                 AddrLine {
                     label: @tr("Cc");
-                    text <=> root.c-cc;
+                    chips: root.split-addresses(root.c-cc);
+                    draft <=> root.c-cc-draft;
                     edited(t) => {
                         root.recipients-edited("cc", t);
+                    }
+                    commit => {
+                        root.commit-recipient("cc");
+                    }
+                    remove(i) => {
+                        root.remove-recipient("cc", i);
+                    }
+                    edit(i) => {
+                        root.edit-recipient("cc", i);
                     }
                 }
                 Divider { }
                 AddrLine {
                     label: @tr("Cco");
-                    text <=> root.c-bcc;
+                    chips: root.split-addresses(root.c-bcc);
+                    draft <=> root.c-bcc-draft;
                     edited(t) => {
                         root.recipients-edited("bcc", t);
+                    }
+                    commit => {
+                        root.commit-recipient("bcc");
+                    }
+                    remove(i) => {
+                        root.remove-recipient("bcc", i);
+                    }
+                    edit(i) => {
+                        root.edit-recipient("bcc", i);
                     }
                 }
                 Divider { }
@@ -548,6 +708,79 @@ export component ComposeWindow inherits Window {
             color: Theme.accent;
             font-size: 18px;
             font-weight: 600;
+        }
+    }
+    // Se ha cambiado una lista de destinatarios: qué hacer con ella.
+    if root.list-changed-name != "": Rectangle {
+        background: Theme.scrim;
+        TouchArea { }
+        Rectangle {
+            width: min(parent.width - 40px, 460px);
+            height: list-lay.preferred-height;
+            border-radius: 14px;
+            background: Theme.surface;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: Theme.shadow;
+            list-lay := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    text: @tr("Has cambiado la lista «{}»", root.list-changed-name);
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.list-changed-diff;
+                    color: Theme.text-2;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: @tr("Qué hago con la lista para los próximos envíos?");
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                Pill {
+                    text: @tr("Enviar y actualizar la lista con los cambios");
+                    primary: true;
+                    clicked => {
+                        root.list-decision(0);
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: @tr("Nombre de la lista nueva");
+                        text <=> root.new-list-name;
+                    }
+                    Pill {
+                        text: @tr("Enviar y crear lista nueva");
+                        clicked => {
+                            root.list-decision(1);
+                        }
+                    }
+                }
+                Pill {
+                    text: @tr("Enviar así y dejar la lista como estaba");
+                    clicked => {
+                        root.list-decision(2);
+                    }
+                }
+                Pill {
+                    text: @tr("Ignorar los cambios y enviar a la lista original");
+                    clicked => {
+                        root.list-decision(3);
+                    }
+                }
+                Pill {
+                    text: @tr("Volver al mensaje");
+                    clicked => {
+                        root.list-decision(4);
+                    }
+                }
+            }
         }
     }
     // Avisos flotantes, encima de todo.
