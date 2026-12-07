@@ -417,6 +417,14 @@ export component AppWindow inherits Window {
     in property <bool> reading;
     in property <bool> r-loading;
     in property <string> r-subject;
+    // Invitación de calendario del mensaje abierto.
+    in property <string> r-cal-title;
+    in property <string> r-cal-when;
+    in property <string> r-cal-where;
+    in property <string> r-cal-organizer;
+    in property <bool> r-cal-can-reply;
+    in property <string> r-cal-answer;
+    callback cal-reply(string);
     // Resto de la conversación del mensaje abierto.
     in property <[ThreadItem]> r-thread;
     in property <bool> conversations: true;
@@ -1421,6 +1429,82 @@ export component AppWindow inherits Window {
                                     if root.r-loading: Text {
                                         text: "Cargando…";
                                         color: Theme.text-2;
+                                    }
+                                    if root.r-cal-title != "": Rectangle {
+                                        border-radius: 12px;
+                                        border-width: 1px;
+                                        border-color: Theme.divider;
+                                        background: Theme.chip;
+                                        height: cal-lay.preferred-height;
+                                        cal-lay := HorizontalLayout {
+                                            padding: 14px;
+                                            spacing: 14px;
+                                            Icon {
+                                                d: Icons.event;
+                                                size: 28px;
+                                                tint: Theme.accent;
+                                            }
+                                            VerticalLayout {
+                                                spacing: 4px;
+                                                horizontal-stretch: 1;
+                                                Text {
+                                                    text: root.r-cal-title;
+                                                    color: Theme.text;
+                                                    font-size: 16px;
+                                                    font-weight: 600;
+                                                    wrap: word-wrap;
+                                                }
+                                                Text {
+                                                    text: root.r-cal-when;
+                                                    color: Theme.text;
+                                                    wrap: word-wrap;
+                                                }
+                                                if root.r-cal-where != "": Text {
+                                                    text: root.r-cal-where;
+                                                    color: Theme.text-2;
+                                                    wrap: word-wrap;
+                                                }
+                                                if root.r-cal-organizer != "": Text {
+                                                    text: "Organiza " + root.r-cal-organizer;
+                                                    color: Theme.text-2;
+                                                    font-size: 12px;
+                                                }
+                                                if root.r-cal-can-reply && root.r-cal-answer == "": HorizontalLayout {
+                                                    padding-top: 6px;
+                                                    spacing: 8px;
+                                                    alignment: start;
+                                                    Text {
+                                                        text: "Asistirás";
+                                                        color: Theme.text-2;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    Pill {
+                                                        text: "Sí";
+                                                        primary: true;
+                                                        clicked => {
+                                                            root.cal-reply("ACCEPTED");
+                                                        }
+                                                    }
+                                                    Pill {
+                                                        text: "Quizás";
+                                                        clicked => {
+                                                            root.cal-reply("TENTATIVE");
+                                                        }
+                                                    }
+                                                    Pill {
+                                                        text: "No";
+                                                        clicked => {
+                                                            root.cal-reply("DECLINED");
+                                                        }
+                                                    }
+                                                }
+                                                if root.r-cal-answer != "": Text {
+                                                    text: root.r-cal-answer;
+                                                    color: Theme.accent;
+                                                    font-size: 13px;
+                                                }
+                                            }
+                                        }
                                     }
                                     if root.r-translated || root.r-translating: Text {
                                         text: root.r-translating ? "Traduciendo…" : "Traducido. Pulsa el botón de traducir para ver el original.";

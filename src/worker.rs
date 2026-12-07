@@ -657,7 +657,7 @@ impl Worker {
                 .map(|a| format!("{}\t{}\t{}", a.name.replace(['\t', '\n'], " "), a.size, a.index))
                 .collect::<Vec<_>>()
                 .join("\n");
-            store::set_body(&self.db, id, &body.text, body.html.as_deref(), &meta).map_err(|e| e.to_string())?;
+            store::set_body(&self.db, id, &body.text, body.html.as_deref(), &meta, body.calendar.as_deref()).map_err(|e| e.to_string())?;
         }
         self.emit(Event::BodyReady { id });
         Ok(())

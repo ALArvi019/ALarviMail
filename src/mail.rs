@@ -85,11 +85,13 @@ pub struct Body {
     pub text: String,
     pub html: Option<String>,
     pub attachments: Vec<Attachment>,
+    /// Invitación de calendario (text/calendar), si la trae.
+    pub calendar: Option<String>,
 }
 
 pub fn parse_body(raw: &[u8]) -> Body {
     let Some(m) = MessageParser::new().parse(raw) else {
-        return Body { text: String::from_utf8_lossy(raw).into_owned(), html: None, attachments: vec![] };
+        return Body { text: String::from_utf8_lossy(raw).into_owned(), html: None, attachments: vec![], calendar: None };
     };
     let html = m.body_html(0).map(|h| h.into_owned());
     // Si el mensaje trae HTML, el texto plano a veces es pobre o falta: se usa el HTML.
@@ -110,7 +112,17 @@ pub fn parse_body(raw: &[u8]) -> Body {
             index: i,
         })
         .collect();
-    Body { text, html, attachments }
+    let calendar = m
+        .parts()
+
+        .find(|p| {
+            p.content_type().is_some_and(|ct| {
+                ct.ctype().eq_ignore_ascii_case("text") && ct.subtype().is_some_and(|s| s.eq_ignore_ascii_case("calendar"))
+            }) || p.attachment_name().is_some_and(|n| n.to_ascii_lowercase().ends_with(".ics"))
+        })
+        .map(|p| String::from_utf8_lossy(&p.decoded()).into_owned())
+        .filter(|c| c.contains("BEGIN:VEVENT"));
+    Body { text, html, attachments, calendar }
 }
 
 /// Partes incrustadas por su Content-ID (las de `cid:` en el HTML).
@@ -149,6 +161,9 @@ pub struct Outgoing {
     /// HTML del mensaje citado (respuesta o reenvío), va debajo de la firma.
     pub quoted_html: String,
     pub quoted_text: String,
+    /// Respuesta a una invitación (iCalendar con METHOD:REPLY).
+    #[serde(default)]
+    pub calendar: Option<String>,
 }
 
 fn mime_for(path: &str) -> &'static str {
@@ -296,9 +311,13 @@ pub fn build(o: &Outgoing) -> Result<lettre::Message, String> {
         html.push_str(&o.quoted_html);
     }
     let html = format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{html}</body></html>");
-    let alt = MultiPart::alternative()
+    let mut alt = MultiPart::alternative()
         .singlepart(SinglePart::plain(text))
         .singlepart(SinglePart::html(html));
+    if let Some(cal) = &o.calendar {
+        let ct = header::ContentType::parse("text/calendar; method=REPLY; charset=UTF-8").map_err(|e| e.to_string())?;
+        alt = alt.singlepart(SinglePart::builder().header(ct).body(cal.clone()));
+    }
 
     let msg = if o.attachments.is_empty() {
         b.multipart(alt)
@@ -362,6 +381,7 @@ mod tests {
             attachments: vec![],
             quoted_html: String::new(),
             quoted_text: String::new(),
+            calendar: None,
         };
         let m = build(&o).unwrap();
         let s = String::from_utf8(m.formatted()).unwrap();
@@ -403,6 +423,7 @@ mod tests {
             attachments: vec![],
             quoted_html: String::new(),
             quoted_text: String::new(),
+            calendar: None,
         };
         assert!(build(&o).is_err());
     }

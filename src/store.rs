@@ -20,6 +20,10 @@ fn migrate_threads(c: &Connection) -> rusqlite::Result<()> {
         c.execute_batch("ALTER TABLE messages ADD COLUMN thread TEXT NOT NULL DEFAULT ''")?;
     }
     c.execute_batch("CREATE INDEX IF NOT EXISTS msg_thread ON messages(account, thread)")?;
+    let has_cal: bool = c.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='calendar'")?.exists([])?;
+    if !has_cal {
+        c.execute_batch("ALTER TABLE messages ADD COLUMN calendar TEXT")?;
+    }
     let pending: Vec<(i64, String, String, String)> = c
         .prepare("SELECT id, message_id, in_reply_to, refs FROM messages WHERE thread=''")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -177,6 +181,7 @@ pub struct Full {
     pub body_text: Option<String>,
     pub body_html: Option<String>,
     pub attach_meta: Option<String>,
+    pub calendar: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -326,10 +331,10 @@ pub fn delete_id(c: &Connection, id: i64) -> rusqlite::Result<()> {
 }
 
 /// Guarda el cuerpo ya legible. `attach_meta` lleva una línea por adjunto: nombre, tabulador, tamaño.
-pub fn set_body(c: &Connection, id: i64, text: &str, html: Option<&str>, attach_meta: &str) -> rusqlite::Result<()> {
+pub fn set_body(c: &Connection, id: i64, text: &str, html: Option<&str>, attach_meta: &str, calendar: Option<&str>) -> rusqlite::Result<()> {
     c.execute(
-        "UPDATE messages SET body_text=?2, body_html=?3, has_attach=?4, attach_meta=?5 WHERE id=?1",
-        params![id, text, html, !attach_meta.is_empty(), attach_meta],
+        "UPDATE messages SET body_text=?2, body_html=?3, has_attach=?4, attach_meta=?5, calendar=?6 WHERE id=?1",
+        params![id, text, html, !attach_meta.is_empty(), attach_meta, calendar],
     )?;
     Ok(())
 }
@@ -704,7 +709,7 @@ pub fn list(c: &Connection, q: &Query, extra_ids: &[i64]) -> rusqlite::Result<Ve
 pub fn get_full(c: &Connection, id: i64) -> Option<Full> {
     c.query_row(
         &format!(
-            "SELECT {ROW_COLS}, m.message_id, m.in_reply_to, m.refs, m.reply_to, m.to_addrs, m.cc_addrs, m.body_text, m.body_html, m.attach_meta
+            "SELECT {ROW_COLS}, m.message_id, m.in_reply_to, m.refs, m.reply_to, m.to_addrs, m.cc_addrs, m.body_text, m.body_html, m.attach_meta, m.calendar
              FROM messages m WHERE m.id=?1"
         ),
         params![id],
@@ -720,6 +725,7 @@ pub fn get_full(c: &Connection, id: i64) -> Option<Full> {
                 body_text: r.get(18)?,
                 body_html: r.get(19)?,
                 attach_meta: r.get(20)?,
+                calendar: r.get(21)?,
             })
         },
     )
@@ -825,7 +831,7 @@ pub fn prune_bodies(c: &Connection, max_bytes: u64) -> rusqlite::Result<usize> {
     }
     let tx = c.unchecked_transaction()?;
     {
-        let mut up = tx.prepare("UPDATE messages SET body_text=NULL, body_html=NULL, attach_meta=NULL WHERE id=?1")?;
+        let mut up = tx.prepare("UPDATE messages SET body_text=NULL, body_html=NULL, attach_meta=NULL, calendar=NULL WHERE id=?1")?;
         for id in &drop {
             up.execute(params![id])?;
         }

@@ -1,6 +1,7 @@
 //! ALarviMail: cliente de correo nativo para Linux, ligero y con estilo Gmail.
 
 mod config;
+mod ics;
 mod images;
 mod instance;
 mod mail;
@@ -864,6 +865,26 @@ impl State {
         ui.set_reading(true);
         let who = if full.row.from_name.is_empty() { full.row.from_addr.clone() } else { full.row.from_name.clone() };
         ui.set_r_subject(full.row.subject.clone().into());
+        // Invitación de calendario.
+        let cal = full.calendar.as_deref().and_then(ics::parse);
+        let own = self.cfg.account(&full.row.account).map(|a| a.email.to_lowercase()).unwrap_or_default();
+        match &cal {
+            Some(ev) => {
+                ui.set_r_cal_title(if ev.summary.is_empty() { "Evento".into() } else { ev.summary.clone().into() });
+                ui.set_r_cal_when(ics::describe_when(ev).into());
+                ui.set_r_cal_where(ev.location.clone().into());
+                let org = if ev.organizer_name.is_empty() { ev.organizer.clone() } else { ev.organizer_name.clone() };
+                ui.set_r_cal_organizer(org.into());
+                ui.set_r_cal_can_reply(ev.method == "REQUEST" && !ev.organizer.is_empty() && ev.organizer.to_lowercase() != own);
+            }
+            None => {
+                ui.set_r_cal_title("".into());
+                ui.set_r_cal_can_reply(false);
+            }
+        }
+        if self.selected != Some(id) || cal.is_none() {
+            ui.set_r_cal_answer("".into());
+        }
         // Conversación: el resto de mensajes del hilo, del más antiguo al más nuevo.
         let thread: Vec<ThreadItem> = if self.cfg.conversations {
             let rows = store::thread_of(&self.db, id);
@@ -1598,6 +1619,7 @@ impl State {
             attachments: self.compose.attachments.clone(),
             quoted_html: self.compose.quoted_html.clone(),
             quoted_text: self.compose.quoted_text.clone(),
+            calendar: None,
         })
     }
 
@@ -2263,6 +2285,39 @@ fn main() -> Result<(), slint::PlatformError> {
                     let bytes: Vec<Vec<u8>> = remote.iter().take(images::MAX_IMAGES).filter_map(|u| images::download(u)).collect();
                     decode_images(id, bytes);
                 });
+            }
+        });
+    });
+    ui.on_cal_reply(|status| {
+        with(|s| {
+            let Some(id) = s.selected else { return };
+            let Some(full) = store::get_full(&s.db, id) else { return };
+            let Some(ev) = full.calendar.as_deref().and_then(ics::parse) else { return };
+            let Some(acc) = s.cfg.account(&full.row.account).cloned() else { return };
+            let (verb, prefix, answer) = match status.as_str() {
+                "ACCEPTED" => ("ha aceptado", "Aceptado", "Has respondido que sí"),
+                "TENTATIVE" => ("ha respondido quizás a", "Provisional", "Has respondido quizás"),
+                _ => ("ha rechazado", "Rechazado", "Has respondido que no"),
+            };
+            let who = if acc.name.is_empty() { acc.email.clone() } else { acc.name.clone() };
+            let o = mail::Outgoing {
+                from_name: acc.name.clone(),
+                from_addr: acc.email.clone(),
+                to: ev.organizer.clone(),
+                subject: format!("{prefix}: {}", ev.summary),
+                body: format!("{who} {verb} la invitación «{}».", ev.summary),
+                calendar: Some(ics::reply(&ev, &acc.email, &acc.name, &status)),
+                ..Default::default()
+            };
+            if let Err(e) = mail::build(&o) {
+                s.ui().set_error(e.into());
+                return;
+            }
+            // Por la bandeja de salida: si no hay conexión, se reintenta sola.
+            if let Ok(payload) = serde_json::to_string(&o) {
+                let _ = store::outbox_add(&s.db, &acc.id, 0, &payload);
+                s.process_outbox();
+                s.ui().set_r_cal_answer(answer.into());
             }
         });
     });
