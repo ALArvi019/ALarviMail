@@ -405,6 +405,8 @@ export component AppWindow inherits Window {
     in property <bool> unread-only;
     in property <bool> searching-server;
     in property <string> list-title;
+    // Total con el filtro o la búsqueda aplicados; -1 si no hay filtro.
+    in property <int> list-count: -1;
     in property <string> status;
     // 0 sin cuentas, 1 al día, 2 sincronizando, 3 con retraso, 4 con error.
     in property <int> sync-state;
@@ -1111,6 +1113,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+                                if root.list-count >= 0 && root.checked-count == 0: Text {
+                                    text: root.list-count == 1 ? @tr("1 correo") : root.list-count + @tr(" correos");
+                                    color: Theme.text-2;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
                                 if root.searching-server: Text {
                                     text: @tr("buscando…");
                                     color: Theme.text-2;
@@ -1688,6 +1696,7 @@ export component AppWindow inherits Window {
     // Ajustes
     if root.settings-open: Dialog {
         title: @tr("Ajustes");
+        panel-width: 760px;
         close => {
             root.settings-open = false;
         }
@@ -2223,7 +2232,7 @@ export component AppWindow inherits Window {
     // Alta y edición de cuentas
     if root.account-open: Dialog {
         title: root.form.id == "" ? @tr("Añadir cuenta") : @tr("Editar cuenta");
-        panel-width: 620px;
+        panel-width: 760px;
         close => {
             root.account-open = false;
         }

@@ -599,15 +599,9 @@ pub fn parse_search(input: &str) -> Search {
     q
 }
 
-pub fn list(c: &Connection, q: &Query, extra_ids: &[i64]) -> rusqlite::Result<Vec<Row>> {
+/// Condiciones SQL de una vista o búsqueda, compartidas por la lista y el contador.
+fn where_clause(q: &Query, extra_ids: &[i64]) -> (Vec<String>, Vec<rusqlite::types::Value>) {
     let searching = !q.search.trim().is_empty();
-    // Al buscar se recorre por fecha y se para al llenar la página: con 50 000
-    // mensajes son unos 5 ms y sin ordenar en memoria.
-    let mut sql = if searching {
-        format!("SELECT {ROW_COLS}, m.message_id FROM messages m INDEXED BY msg_date ")
-    } else {
-        format!("SELECT {ROW_COLS}, m.message_id FROM messages m ")
-    };
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
     let mut conds: Vec<String> = Vec::new();
 
@@ -660,6 +654,35 @@ pub fn list(c: &Connection, q: &Query, extra_ids: &[i64]) -> rusqlite::Result<Ve
     if q.unread_only {
         conds.push("m.seen=0".into());
     }
+    (conds, args)
+}
+
+/// Cuántos correos (o conversaciones, si se agrupan) cumplen la vista o la
+/// búsqueda, sin el límite de la página. Los repetidos de Gmail cuentan una vez.
+pub fn count(c: &Connection, q: &Query, extra_ids: &[i64]) -> u32 {
+    let searching = !q.search.trim().is_empty();
+    let (conds, args) = where_clause(q, extra_ids);
+    let key = if q.threads && !searching {
+        format!("m.account || ' ' || {THREAD_EXPR}")
+    } else {
+        "m.account || ' ' || CASE WHEN m.message_id='' THEN 'm' || m.id ELSE m.message_id END".to_string()
+    };
+    let sql = format!("SELECT COUNT(DISTINCT {key}) FROM messages m WHERE {}", conds.join(" AND "));
+    c.prepare_cached(&sql)
+        .and_then(|mut st| st.query_row(params_from_iter(args), |r| r.get(0)))
+        .unwrap_or(0)
+}
+
+pub fn list(c: &Connection, q: &Query, extra_ids: &[i64]) -> rusqlite::Result<Vec<Row>> {
+    let searching = !q.search.trim().is_empty();
+    // Al buscar se recorre por fecha y se para al llenar la página: con 50 000
+    // mensajes son unos 5 ms y sin ordenar en memoria.
+    let mut sql = if searching {
+        format!("SELECT {ROW_COLS}, m.message_id FROM messages m INDEXED BY msg_date ")
+    } else {
+        format!("SELECT {ROW_COLS}, m.message_id FROM messages m ")
+    };
+    let (conds, mut args) = where_clause(q, extra_ids);
     let threaded = q.threads && !searching;
     if threaded {
         // Una fila por conversación: la más reciente, con el total, si queda
@@ -934,6 +957,10 @@ mod tests {
         assert_eq!(run("in:trash informe"), vec!["Informe viejo"]);
         assert!(run("-informe from:luis").contains(&"Comida".to_string()));
         assert_eq!(run("informe -mensual").len(), 0);
+        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "from:luis", limit: 1, threads: false };
+        assert_eq!(count(&c, &q, &[]), 1);
+        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 1, threads: false };
+        assert_eq!(count(&c, &q, &[]), 2);
     }
 
     #[test]

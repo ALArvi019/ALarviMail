@@ -546,3 +546,9 @@ msgstr "All accounts"
 
 msgid "Idioma (se aplica del todo al volver a abrir)"
 msgstr "Language (fully applies after reopening)"
+
+msgid "1 correo"
+msgstr "1 email"
+
+msgid " correos"
+msgstr " emails"

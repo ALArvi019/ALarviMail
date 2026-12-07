@@ -462,6 +462,10 @@ impl State {
             limit: self.limit,
             threads: self.cfg.conversations,
         };
+        // Con filtro o búsqueda se dice cuántos hay en total, no solo los de la página.
+        let filtered = self.unread_only || !self.search.trim().is_empty();
+        let total = if filtered { store::count(&self.db, &q, &self.server_ids) as i32 } else { -1 };
+        self.ui().set_list_count(total);
         let rows = store::list(&self.db, &q, &self.server_ids).unwrap_or_else(|e| {
             eprintln!("consulta: {e}");
             vec![]
