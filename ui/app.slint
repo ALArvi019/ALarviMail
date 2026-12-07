@@ -1,7 +1,7 @@
 import { TextEdit, ListView, ScrollView, Palette, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Tip, TipLayer, Icon, IconButton, Pill, Field, Chip, Avatar } from "widgets.slint";
+import { Tip, TipLayer, Icon, IconButton, Pill, Field, Chip, Avatar, Splitter } from "widgets.slint";
 import { ComposeWindow } from "compose.slint";
 import { Tray } from "tray.slint";
 
@@ -464,6 +464,12 @@ export component AppWindow inherits Window {
     in-out property <bool> outbox-open;
     callback outbox-send-now(int);
     callback outbox-cancel(int);
+    // Anchos de la barra lateral y de la lista, que se cambian arrastrando
+    // los separadores, y la barra lateral oculta o visible.
+    in-out property <length> nav-width: 248px;
+    in-out property <length> list-width: 430px;
+    in-out property <bool> nav-hidden: false;
+    callback columns-changed();
     // Aspecto de la lista: panel de lectura al lado y filas compactas.
     in property <bool> pane: true;
     in property <bool> compact: false;
@@ -658,12 +664,13 @@ export component AppWindow inherits Window {
         }
 
         HorizontalLayout {
+            padding-left: root.nav-hidden ? 12px : 0px;
             // Barra lateral
-            VerticalLayout {
-                width: 248px;
+            if !root.nav-hidden: VerticalLayout {
+                width: root.nav-width;
                 padding-top: 10px;
                 padding-left: 8px;
-                padding-right: 8px;
+                padding-right: 0px;
                 padding-bottom: 8px;
                 spacing: 2px;
                 HorizontalLayout {
@@ -861,6 +868,18 @@ export component AppWindow inherits Window {
                 }
             }
 
+            if !root.nav-hidden: Splitter {
+                value <=> root.nav-width;
+                min-value: 200px;
+                max-value: 420px;
+                released => {
+                    root.columns-changed();
+                }
+                reset => {
+                    root.nav-width = 248px;
+                }
+            }
+
             // Zona principal
             VerticalLayout {
                 padding-right: 12px;
@@ -872,6 +891,23 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     height: 48px;
                     spacing: 10px;
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.menu;
+                        tooltip: root.nav-hidden ? @tr("Mostrar el menú lateral") : @tr("Ocultar el menú lateral");
+                        clicked => {
+                            root.nav-hidden = !root.nav-hidden;
+                            root.columns-changed();
+                        }
+                    }
+                    if root.nav-hidden: IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.edit;
+                        tooltip: @tr("Redactar");
+                        clicked => {
+                            root.compose();
+                        }
+                    }
                     Rectangle {
                         max-width: 760px;
                         min-width: 300px;
@@ -1042,15 +1078,14 @@ export component AppWindow inherits Window {
 
                 // Lista y lectura
                 HorizontalLayout {
-                    spacing: 8px;
                     vertical-stretch: 1;
                     // Sin panel de lectura, la lista ocupa todo y se oculta al leer.
                     Rectangle {
                         property <bool> shown: root.pane || !root.reading;
-                        min-width: self.shown ? 340px : 0px;
-                        max-width: self.shown ? 100000px : 0px;
-                        preferred-width: 430px;
-                        horizontal-stretch: root.pane ? 1 : 100;
+                        min-width: self.shown ? 300px : 0px;
+                        max-width: !self.shown ? 0px : root.pane ? root.list-width : 100000px;
+                        preferred-width: root.pane ? root.list-width : 100000px;
+                        horizontal-stretch: root.pane ? 0 : 100;
                         border-radius: 16px;
                         background: Theme.surface;
                         clip: true;
@@ -1195,6 +1230,18 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    if root.pane: Splitter {
+                        value <=> root.list-width;
+                        min-value: 300px;
+                        max-value: max(300px, root.width - (root.nav-hidden ? 0px : root.nav-width) - 460px);
+                        released => {
+                            root.columns-changed();
+                        }
+                        reset => {
+                            root.list-width = 430px;
                         }
                     }
 

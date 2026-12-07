@@ -579,3 +579,9 @@ msgstr "Ignore the changes and send to the original list"
 
 msgid "Volver al mensaje"
 msgstr "Back to the message"
+
+msgid "Mostrar el menú lateral"
+msgstr "Show the side menu"
+
+msgid "Ocultar el menú lateral"
+msgstr "Hide the side menu"

@@ -126,6 +126,14 @@ pub struct Config {
     /// lo pinta Gmail: los correos HTML están pensados para eso.
     #[serde(default)]
     pub light_body: bool,
+    /// Ancho de la barra lateral y de la lista, en píxeles lógicos.
+    #[serde(default = "default_nav_width")]
+    pub nav_width: f32,
+    #[serde(default = "default_list_width")]
+    pub list_width: f32,
+    /// Barra lateral oculta.
+    #[serde(default)]
+    pub nav_hidden: bool,
     /// Filas de la lista más bajas y sin extracto.
     #[serde(default)]
     pub compact: bool,
@@ -174,6 +182,12 @@ pub struct RecipientList {
     pub cc: String,
 }
 
+fn default_nav_width() -> f32 {
+    248.0
+}
+fn default_list_width() -> f32 {
+    430.0
+}
 fn default_theme() -> String {
     "system".into()
 }
@@ -205,6 +219,9 @@ impl Default for Config {
             compact: false,
             conversations: true,
             light_body: false,
+            nav_width: default_nav_width(),
+            list_width: default_list_width(),
+            nav_hidden: false,
             accounts: vec![],
         }
     }

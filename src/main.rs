@@ -453,6 +453,9 @@ impl State {
         ui.set_tray_on(self.cfg.tray);
         ui.set_scale_pct(self.cfg.scale.map(|s| (s * 100.0).round() as i32).unwrap_or(0));
         ui.set_compact(self.cfg.compact);
+        ui.set_nav_width(self.cfg.nav_width.clamp(200.0, 420.0));
+        ui.set_list_width(self.cfg.list_width.max(300.0));
+        ui.set_nav_hidden(self.cfg.nav_hidden);
     }
 
     fn refresh_nav(&self) {
@@ -2814,6 +2817,15 @@ fn main() -> Result<(), slint::PlatformError> {
             s.cfg.scale = if pct <= 0 { None } else { Some(pct as f32 / 100.0) };
             let _ = s.cfg.save();
             s.ui().set_scale_pct(pct);
+        });
+    });
+    ui.on_columns_changed(|| {
+        with(|s| {
+            let ui = s.ui();
+            s.cfg.nav_width = ui.get_nav_width().round();
+            s.cfg.list_width = ui.get_list_width().round();
+            s.cfg.nav_hidden = ui.get_nav_hidden();
+            let _ = s.cfg.save();
         });
     });
     ui.on_set_light_body(|on| {

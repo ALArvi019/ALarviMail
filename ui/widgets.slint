@@ -265,3 +265,39 @@ export component Avatar inherits Rectangle {
         font-weight: 600;
     }
 }
+
+// Separador entre columnas: se arrastra para cambiar el ancho de la columna
+// de su izquierda, y con doble clic vuelve al ancho de siempre.
+export component Splitter inherits Rectangle {
+    in-out property <length> value;
+    in property <length> min-value;
+    in property <length> max-value;
+    callback released();
+    callback reset();
+    width: 8px;
+    ta := TouchArea {
+        mouse-cursor: ew-resize;
+        moved => {
+            if self.pressed {
+                root.value = max(root.min-value, min(root.max-value, root.value + (self.mouse-x - self.pressed-x)));
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up {
+                root.released();
+            }
+        }
+        double-clicked => {
+            root.reset();
+            root.released();
+        }
+    }
+    Rectangle {
+        x: 3px;
+        width: 2px;
+        height: min(56px, parent.height);
+        y: (parent.height - self.height) / 2;
+        border-radius: 1px;
+        background: ta.pressed ? Theme.accent : ta.has-hover ? Theme.text-3 : transparent;
+    }
+}
