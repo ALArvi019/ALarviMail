@@ -91,6 +91,8 @@ struct ComposeCtx {
     quoted_html: String,
     quoted_text: String,
     attachments: Vec<String>,
+    /// Borrador del servidor que se está editando, para sustituirlo o borrarlo.
+    draft_id: Option<i64>,
 }
 
 struct State {
@@ -684,6 +686,7 @@ impl State {
             .unwrap_or_default();
         ui.set_r_in_inbox(role == "inbox" || role == "sent" || role == "drafts");
         ui.set_r_in_trash(role == "trash" || role == "junk");
+        ui.set_r_is_draft(role == "drafts");
         match &full.body_text {
             Some(text) => {
                 let translated = match &self.translation {
@@ -910,13 +913,14 @@ impl State {
             });
         }
         cw.on_discard(|| {
-            with(|s| s.close_compose());
+            with(|s| s.close_compose(false));
         });
         cw.on_cancel_send(|| {
             with(|s| s.cancel_send());
         });
         cw.window().on_close_requested(|| {
-            with(|s| s.close_compose());
+            // Cerrar con la X guarda lo escrito como borrador, como en Gmail.
+            with(|s| s.close_compose(true));
             slint::CloseRequestResponse::HideWindow
         });
         cw.on_attach(|| {
@@ -1029,10 +1033,31 @@ impl State {
     }
 
     /// Cierra la ventana de redacción y libera su memoria.
-    fn close_compose(&mut self) {
+    /// `save`: guardar lo escrito como borrador. Si no, se descarta, y con él
+    /// el borrador del servidor que se estuviera editando.
+    fn close_compose(&mut self, save: bool) {
         // Cerrar la ventana durante la cuenta atrás cancela el envío.
         self.send_timer = None;
         self.send_left = 0;
+        let draft_id = self.compose.draft_id;
+        let account = self.cwh().and_then(|c| self.cfg.accounts.get(c.get_c_from().max(0) as usize).map(|a| a.id.clone()));
+        if let Some(acc) = account {
+            if save {
+                if let Ok(o) = self.outgoing() {
+                    let has_content = !(o.to.trim().is_empty()
+                        && o.cc.trim().is_empty()
+                        && o.subject.trim().is_empty()
+                        && o.body.trim().is_empty()
+                        && o.attachments.is_empty());
+                    if has_content {
+                        self.send_to(&acc, Cmd::SaveDraft { msg: Box::new(o), replace: draft_id });
+                    }
+                }
+            } else if let Some(id) = draft_id {
+                let owner = store::get_full(&self.db, id).map(|f| f.row.account).unwrap_or(acc);
+                self.send_to(&owner, Cmd::Move { id, to_role: "delete".into() });
+            }
+        }
         self.compose = ComposeCtx::default();
         self.ai_undo = None;
         if let Some(cw) = self.cw.take() {
@@ -1120,6 +1145,30 @@ impl State {
         }
     }
 
+    /// Retoma un borrador del servidor en la ventana de redactar.
+    fn edit_draft(&mut self) {
+        let Some(id) = self.selected else { return };
+        let Some(full) = store::get_full(&self.db, id) else { return };
+        let Some(acc) = self.cfg.account(&full.row.account).cloned() else { return };
+        let mut body = full.body_text.clone().unwrap_or_default();
+        // La firma se vuelve a poner al enviar: se quita del texto si está al final.
+        if !acc.signature_html.trim().is_empty() {
+            let sig = util::html_to_text(&acc.signature_html);
+            let trimmed = body.trim_end();
+            if !sig.trim().is_empty() && trimmed.ends_with(sig.trim()) {
+                body = trimmed[..trimmed.len() - sig.trim().len()].trim_end().to_string();
+            }
+        }
+        let ctx = ComposeCtx {
+            in_reply_to: full.in_reply_to.clone(),
+            references: full.refs.clone(),
+            draft_id: Some(id),
+            ..Default::default()
+        };
+        let title = if full.row.subject.is_empty() { "Borrador".to_string() } else { format!("Borrador: {}", full.row.subject) };
+        self.open_compose(&acc.id, &title, &full.to_addrs, &full.cc_addrs, &full.row.subject, &body, ctx);
+    }
+
     fn reply(&mut self, mode: &str) {
         let Some(id) = self.selected else { return };
         let Some(full) = store::get_full(&self.db, id) else { return };
@@ -1192,6 +1241,7 @@ impl State {
             quoted_html,
             quoted_text,
             attachments: vec![],
+            draft_id: None,
         };
         self.open_compose(&acc.id, &format!("Responder: {subject}"), &to, &cc, &subj, "", ctx);
     }
@@ -1473,8 +1523,15 @@ impl State {
                 }
                 self.refresh_list();
             }
+            Event::DraftSaved { error } => match error {
+                None => {
+                    self.statuses.insert("borrador".into(), String::new());
+                    ui.set_error("".into());
+                }
+                Some(e) => ui.set_error(format!("No se pudo guardar el borrador: {e}").into()),
+            },
             Event::Sent { error, .. } => match error {
-                None => self.close_compose(),
+                None => self.close_compose(false),
                 Some(e) => {
                     if let Some(cw) = &self.cw {
                         cw.set_c_sending(false);
@@ -1803,6 +1860,9 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.on_bulk(|action| {
         with(|s| s.bulk(&action));
+    });
+    ui.on_edit_draft(|| {
+        with(|s| s.edit_draft());
     });
     ui.on_reply(|| {
         with(|s| s.reply("one"));

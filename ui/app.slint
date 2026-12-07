@@ -367,6 +367,7 @@ export component AppWindow inherits Window {
     in property <string> r-web-label: "Ver en el navegador";
     in property <bool> r-in-inbox;
     in property <bool> r-in-trash;
+    in property <bool> r-is-draft;
     in property <[AttachItem]> r-attachments;
     in property <[string]> r-links;
     in-out property <bool> r-show-links: false;
@@ -414,6 +415,7 @@ export component AppWindow inherits Window {
     callback move-inbox();
     callback star-current();
     callback reply();
+    callback edit-draft();
     callback reply-all();
     callback forward();
     callback open-html();
@@ -1311,7 +1313,19 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    HorizontalLayout {
+                                    if root.r-is-draft: HorizontalLayout {
+                                        alignment: start;
+                                        padding-top: 8px;
+                                        Pill {
+                                            text: "Editar borrador";
+                                            icon: Icons.edit;
+                                            primary: true;
+                                            clicked => {
+                                                root.edit-draft();
+                                            }
+                                        }
+                                    }
+                                    if !root.r-is-draft: HorizontalLayout {
                                         spacing: 10px;
                                         alignment: start;
                                         padding-top: 8px;

@@ -180,7 +180,6 @@ fn text_to_html(t: &str) -> String {
 
 /// Borrador en bruto para guardarlo en el servidor. Puede no tener
 /// destinatarios: se construye con uno provisional y se quita la cabecera.
-#[allow(dead_code)]
 pub fn build_draft(o: &Outgoing) -> Result<Vec<u8>, String> {
     let empty = o.to.trim().is_empty() && o.cc.trim().is_empty() && o.bcc.trim().is_empty();
     if !empty {
@@ -357,6 +356,21 @@ mod tests {
         let parsed = parse_body(&m.formatted());
         assert!(parsed.text.contains("Cuerpo"));
         assert!(parsed.text.contains("Firma"));
+    }
+
+    #[test]
+    fn borrador_sin_destinatarios() {
+        let o = Outgoing {
+            from_addr: "yo@example.com".into(),
+            subject: "Pendiente".into(),
+            body: "Hola".into(),
+            ..Default::default()
+        };
+        let raw = String::from_utf8(build_draft(&o).unwrap()).unwrap();
+        let head = raw.split("\r\n\r\n").next().unwrap();
+        assert!(!head.lines().any(|l| l.to_ascii_lowercase().starts_with("to:")));
+        assert!(head.contains("Subject: Pendiente"));
+        assert!(raw.contains("Hola"));
     }
 
     #[test]

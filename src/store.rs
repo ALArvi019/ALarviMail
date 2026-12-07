@@ -122,8 +122,6 @@ pub struct Row {
 pub struct Full {
     pub row: Row,
     pub message_id: String,
-    /// Reservado para agrupar conversaciones.
-    #[allow(dead_code)]
     pub in_reply_to: String,
     pub refs: String,
     pub reply_to: String,

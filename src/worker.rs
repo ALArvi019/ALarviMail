@@ -26,6 +26,8 @@ pub enum Cmd {
     /// Mover a una carpeta especial: "archive", "trash", "junk" o "inbox".
     Move { id: i64, to_role: String },
     Send(Box<crate::mail::Outgoing>),
+    /// Guarda un borrador en el servidor, sustituyendo al anterior si lo hay.
+    SaveDraft { msg: Box<crate::mail::Outgoing>, replace: Option<i64> },
     Search { query: String, seq: u64 },
     SaveAttachment { id: i64, index: usize, path: String },
     Authorize,
@@ -42,6 +44,7 @@ pub enum Event {
     FoldersChanged,
     BodyReady { id: i64 },
     Sent { error: Option<String> },
+    DraftSaved { error: Option<String> },
     SearchResults { seq: u64, ids: Vec<i64> },
     Authorized { error: Option<String> },
 }
@@ -365,6 +368,11 @@ impl Worker {
                     }
                 }
             }
+            Cmd::SaveDraft { msg, replace } => {
+                let r = self.save_draft(&msg, replace);
+                self.emit(Event::DraftSaved { error: r.as_ref().err().cloned() });
+                r?;
+            }
             Cmd::Search { query, seq } => self.search(&query, seq)?,
             Cmd::SaveAttachment { id, index, path } => self.save_attachment(id, index, &path)?,
             Cmd::Authorize => {
@@ -643,8 +651,8 @@ impl Worker {
             .unwrap_or_default();
         let s = self.session.as_mut().unwrap();
         match target {
-            // Borrar desde la papelera o el spam: definitivo.
-            _ if to_role == "trash" && (from_role == "trash" || from_role == "junk") => {
+            // Borrar desde la papelera o el spam, o un borrador ya enviado: definitivo.
+            _ if to_role == "delete" || (to_role == "trash" && (from_role == "trash" || from_role == "junk")) => {
                 s.uid_store(&uid, "+FLAGS.SILENT (\\Deleted)").map_err(imap_err)?;
                 s.uid_expunge(&uid).map_err(imap_err)?;
             }
@@ -661,6 +669,21 @@ impl Worker {
         }
         store::delete_id(&self.db, id).map_err(|e| e.to_string())?;
         self.emit(Event::ListChanged);
+        Ok(())
+    }
+
+    fn save_draft(&mut self, o: &crate::mail::Outgoing, replace: Option<i64>) -> Result<(), String> {
+        let acc = self.acc.id.clone();
+        let drafts = store::folder_by_role(&self.db, &acc, "drafts").ok_or("Esta cuenta no tiene carpeta de borradores")?;
+        let bytes = crate::mail::build_draft(o)?;
+        self.status("Guardando borrador…");
+        let s = self.connect()?;
+        s.append(&drafts, &bytes).flag(Flag::Draft).flag(Flag::Seen).finish().map_err(imap_err)?;
+        if let Some(old) = replace {
+            self.move_to(old, "delete")?;
+        }
+        self.status("");
+        self.background.push_back(Cmd::SyncFolder(drafts));
         Ok(())
     }
 
