@@ -86,6 +86,11 @@ component NavRow inherits Rectangle {
     in property <bool> active;
     callback clicked;
     height: 32px;
+    accessible-role: button;
+    accessible-label: root.item.count > 0 ? root.item.label + ", " + root.item.count + " sin leer" : root.item.label;
+    accessible-action-default => {
+        root.clicked();
+    }
     border-radius: 16px;
     background: active ? Theme.nav-selected : (ta.has-hover ? Theme.hover : transparent);
     HorizontalLayout {
@@ -132,6 +137,12 @@ component MessageRow inherits Rectangle {
     callback clicked(bool, bool);
     callback star;
     height: compact ? 52px : 76px;
+    accessible-role: list-item;
+    accessible-label: (m.unread ? "Sin leer. " : "") + m.from + ". " + m.subject + ". " + m.date;
+    accessible-item-selected: root.selected || m.checked;
+    accessible-action-default => {
+        root.clicked(false, false);
+    }
     background: m.checked ? Theme.nav-selected : selected ? Theme.row-selected : (ta.has-hover ? (m.unread ? Theme.row-unread.mix(Theme.hover, 0.85) : Theme.hover) : (m.unread ? Theme.row-unread : Theme.row-read));
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -400,6 +411,9 @@ export component AppWindow inherits Window {
     in property <bool> pane: true;
     in property <bool> compact: false;
     callback set-layout(bool, bool);
+    // Escala en porcentaje; 0 es la del sistema.
+    in property <int> scale-pct;
+    callback set-scale(int);
     callback close-reading();
     in property <[AttachItem]> r-attachments;
     in property <[string]> r-links;
@@ -1529,6 +1543,22 @@ export component AppWindow inherits Window {
                 active: root.compact;
                 clicked => {
                     root.set-layout(root.pane, !root.compact);
+                }
+            }
+        }
+        Text {
+            text: "Tamaño de la interfaz (se aplica al volver a abrir)";
+            color: Theme.text-2;
+            font-size: 13px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            for pct in [0, 100, 115, 125, 150]: Chip {
+                text: pct == 0 ? "Sistema" : pct + " %";
+                active: root.scale-pct == pct;
+                clicked => {
+                    root.set-scale(pct);
                 }
             }
         }

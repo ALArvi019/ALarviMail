@@ -298,6 +298,7 @@ impl State {
         ui.set_ai_style(self.cfg.ai_style.clone().into());
         ui.set_send_delay(self.cfg.send_delay as i32);
         ui.set_pane(self.cfg.reading_pane);
+        ui.set_scale_pct(self.cfg.scale.map(|s| (s * 100.0).round() as i32).unwrap_or(0));
         ui.set_compact(self.cfg.compact);
     }
 
@@ -1757,6 +1758,12 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     let cfg = Config::load();
+    // Escala elegida por el usuario; si no, la del sistema (HiDPI incluido).
+    if let Some(scale) = cfg.scale.filter(|s| (0.5..=4.0).contains(s)) {
+        if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
+            std::env::set_var("SLINT_SCALE_FACTOR", scale.to_string());
+        }
+    }
     let db = match store::open() {
         Ok(db) => db,
         Err(e) => {
@@ -2187,6 +2194,13 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_list_open(false);
             s.refresh_accounts();
             s.refresh_compose_groups();
+        });
+    });
+    ui.on_set_scale(|pct| {
+        with(|s| {
+            s.cfg.scale = if pct <= 0 { None } else { Some(pct as f32 / 100.0) };
+            let _ = s.cfg.save();
+            s.ui().set_scale_pct(pct);
         });
     });
     ui.on_set_layout(|pane, compact| {

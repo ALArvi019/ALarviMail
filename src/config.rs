@@ -106,6 +106,9 @@ pub struct Config {
     /// Idioma al que se traduce.
     #[serde(default = "default_translate_to")]
     pub translate_to: String,
+    /// Escala de la interfaz (1.0 normal, 1.25, 1.5...). Sin ella se usa la del sistema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
     /// Panel de lectura al lado de la lista; si no, el mensaje ocupa su sitio.
     #[serde(default = "default_true")]
     pub reading_pane: bool,
@@ -178,6 +181,7 @@ impl Default for Config {
             send_delay: default_send_delay(),
             cache_body_mb: default_cache_mb(),
             reading_pane: true,
+            scale: None,
             compact: false,
             accounts: vec![],
         }

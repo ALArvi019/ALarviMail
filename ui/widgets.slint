@@ -58,6 +58,15 @@ export component IconButton inherits Rectangle {
     callback clicked;
     width: 36px;
     height: 36px;
+    // Para lectores de pantalla: es un botón y se llama como su aviso.
+    accessible-role: button;
+    accessible-label: root.tooltip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
     border-radius: self.width / 2;
     background: ta.has-hover && enabled ? Theme.hover : transparent;
     opacity: enabled ? 1 : 0.4;
@@ -98,6 +107,14 @@ export component Pill inherits Rectangle {
     callback clicked;
     height: 36px;
     min-width: lay.preferred-width;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
     horizontal-stretch: 0;
     border-radius: 18px;
     background: primary ? (ta.has-hover ? Theme.accent.darker(10%) : Theme.accent) : (ta.has-hover ? Theme.hover : transparent);
@@ -196,6 +213,13 @@ export component Chip inherits Rectangle {
     callback clicked;
     height: 32px;
     width: lay.preferred-width;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.active;
+    accessible-checkable: true;
+    accessible-action-default => {
+        root.clicked();
+    }
     border-radius: 8px;
     background: active ? Theme.nav-selected : (ta.has-hover ? Theme.hover : transparent);
     border-width: active ? 0 : 1px;
