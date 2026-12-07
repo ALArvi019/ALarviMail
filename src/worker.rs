@@ -28,6 +28,9 @@ pub enum Cmd {
     Send(Box<crate::mail::Outgoing>),
     /// Guarda un borrador en el servidor, sustituyendo al anterior si lo hay.
     SaveDraft { msg: Box<crate::mail::Outgoing>, replace: Option<i64> },
+    /// Etiquetas de Gmail de un mensaje, y ponerlas o quitarlas.
+    GetLabels { id: i64 },
+    SetLabel { id: i64, label: String, on: bool },
     /// Envío de la bandeja de salida (programado o pendiente de conexión).
     SendQueued { outbox_id: i64, msg: Box<crate::mail::Outgoing> },
     Search { query: String, seq: u64 },
@@ -49,6 +52,7 @@ pub enum Event {
     BodyReady { id: i64 },
     Sent { error: Option<String> },
     DraftSaved { error: Option<String> },
+    Labels { id: i64, labels: Vec<String> },
     QueuedSent { outbox_id: i64, error: Option<String> },
     SearchResults { seq: u64, ids: Vec<i64> },
     Authorized { error: Option<String> },
@@ -384,6 +388,11 @@ impl Worker {
                     }
                 }
             }
+            Cmd::GetLabels { id } => {
+                let labels = self.labels(id)?;
+                self.emit(Event::Labels { id, labels });
+            }
+            Cmd::SetLabel { id, label, on } => self.set_label(id, &label, on)?,
             Cmd::SaveDraft { msg, replace } => {
                 let r = self.save_draft(&msg, replace);
                 self.emit(Event::DraftSaved { error: r.as_ref().err().cloned() });
@@ -638,6 +647,33 @@ impl Worker {
             store::set_body(&self.db, id, &body.text, body.html.as_deref(), &meta).map_err(|e| e.to_string())?;
         }
         self.emit(Event::BodyReady { id });
+        Ok(())
+    }
+
+    fn labels(&mut self, id: i64) -> Result<Vec<String>, String> {
+        let Some(full) = store::get_full(&self.db, id) else { return Ok(vec![]) };
+        self.ensure_selected(&full.row.folder)?;
+        let s = self.session.as_mut().unwrap();
+        let fetches = s.uid_fetch(full.row.uid.to_string(), "X-GM-LABELS").map_err(imap_err)?;
+        Ok(fetches
+            .iter()
+            .flat_map(|f| f.gmail_labels().map(|l| l.map(String::from).collect::<Vec<_>>()).unwrap_or_default())
+            .collect())
+    }
+
+    fn set_label(&mut self, id: i64, label: &str, on: bool) -> Result<(), String> {
+        let Some(full) = store::get_full(&self.db, id) else { return Ok(()) };
+        self.ensure_selected(&full.row.folder)?;
+        let op = if on { "+X-GM-LABELS" } else { "-X-GM-LABELS" };
+        let s = self.session.as_mut().unwrap();
+        s.uid_store(full.row.uid.to_string(), format!("{op} ({})", quote(label))).map_err(imap_err)?;
+        if !on && full.row.folder == label {
+            // Quitada la etiqueta de la carpeta que se está viendo: deja de estar en ella.
+            store::delete_id(&self.db, id).map_err(|e| e.to_string())?;
+            self.emit(Event::ListChanged);
+        } else if on {
+            self.background.push_back(Cmd::SyncFolder(label.to_string()));
+        }
         Ok(())
     }
 

@@ -667,6 +667,25 @@ impl State {
         Ok(())
     }
 
+    /// Etiquetas propias de la cuenta del mensaje abierto, marcadas según `on`.
+    fn fill_labels(&self, on: &[String]) {
+        let Some(id) = self.selected else { return };
+        let Some(full) = store::get_full(&self.db, id) else { return };
+        let items: Vec<LabelItem> = store::list_folders(&self.db, &full.row.account)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(name, role)| role.is_empty() && !name.starts_with("[Gmail]") && name != "INBOX")
+            .map(|(name, _)| LabelItem {
+                on: on.contains(&name),
+                label: util::decode_mutf7(&name).into(),
+                name: name.into(),
+            })
+            .collect();
+        let ui = self.ui();
+        ui.set_labels(ModelRc::new(VecModel::from(items)));
+        ui.set_labels_loading(false);
+    }
+
     /// Mensajes a los que afecta una acción: los marcados o el abierto.
     fn targets(&self) -> Vec<i64> {
         if self.checked.is_empty() {
@@ -818,6 +837,8 @@ impl State {
         ui.set_r_in_inbox(role == "inbox" || role == "sent" || role == "drafts");
         ui.set_r_in_trash(role == "trash" || role == "junk");
         ui.set_r_is_draft(role == "drafts");
+        ui.set_r_is_gmail(self.cfg.account(&full.row.account).is_some_and(|a| a.is_gmail()));
+        ui.set_labels_open(false);
         match &full.body_text {
             Some(text) => {
                 let translated = match &self.translation {
@@ -1741,6 +1762,11 @@ impl State {
                 }
                 self.refresh_outbox();
             }
+            Event::Labels { id, labels } => {
+                if self.selected == Some(id) {
+                    self.fill_labels(&labels);
+                }
+            }
             Event::DraftSaved { error } => match error {
                 None => {
                     self.statuses.insert("borrador".into(), String::new());
@@ -2113,6 +2139,35 @@ fn main() -> Result<(), slint::PlatformError> {
                         cw.set_c_show_cc(true);
                     }
                     cw.set_c_signature(!o.signature_html.is_empty());
+                }
+            }
+        });
+    });
+    ui.on_open_labels(|| {
+        with(|s| {
+            let Some(id) = s.selected else { return };
+            let Some(full) = store::get_full(&s.db, id) else { return };
+            let ui = s.ui();
+            ui.set_labels(ModelRc::default());
+            ui.set_labels_loading(true);
+            ui.set_labels_open(true);
+            s.send_to(&full.row.account, Cmd::GetLabels { id });
+        });
+    });
+    ui.on_toggle_label(|name, on| {
+        with(|s| {
+            let Some(id) = s.selected else { return };
+            let Some(full) = store::get_full(&s.db, id) else { return };
+            s.send_to(&full.row.account, Cmd::SetLabel { id, label: name.to_string(), on });
+            // Se marca ya en pantalla; el servidor lo confirma por detrás.
+            let ui = s.ui();
+            let model = ui.get_labels();
+            for i in 0..model.row_count() {
+                if let Some(mut l) = model.row_data(i) {
+                    if l.name == name {
+                        l.on = on;
+                        model.set_row_data(i, l);
+                    }
                 }
             }
         });

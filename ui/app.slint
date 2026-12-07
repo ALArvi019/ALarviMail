@@ -37,6 +37,12 @@ export struct OutboxItem {
     error: string,
 }
 
+export struct LabelItem {
+    name: string,
+    label: string,
+    on: bool,
+}
+
 export struct FilterChip {
     label: string,
     token: string,
@@ -403,6 +409,13 @@ export component AppWindow inherits Window {
     in property <bool> r-in-inbox;
     in property <bool> r-in-trash;
     in property <bool> r-is-draft;
+    // Etiquetas de Gmail del mensaje abierto.
+    in property <bool> r-is-gmail;
+    in property <[LabelItem]> labels;
+    in property <bool> labels-loading;
+    in-out property <bool> labels-open;
+    callback open-labels();
+    callback toggle-label(string, bool);
     // Bandeja de salida: programados y pendientes de conexión.
     in property <[OutboxItem]> outbox;
     in-out property <bool> outbox-open;
@@ -1240,6 +1253,14 @@ export component AppWindow inherits Window {
                                         root.translate();
                                     }
                                 }
+                                if root.r-is-gmail: IconButton {
+                                    y: 6px;
+                                    icon: Icons.label;
+                                    tooltip: "Etiquetas";
+                                    clicked => {
+                                        root.open-labels();
+                                    }
+                                }
                                 if root.r-has-html: IconButton {
                                     y: 6px;
                                     icon: Icons.open-new;
@@ -1800,6 +1821,62 @@ export component AppWindow inherits Window {
                     clicked => {
                         root.outbox-cancel(o.id);
                     }
+                }
+            }
+        }
+    }
+
+    // Etiquetas de Gmail
+    if root.labels-open: Dialog {
+        title: "Etiquetas";
+        panel-width: 440px;
+        close => {
+            root.labels-open = false;
+            keys.focus();
+        }
+        if root.labels-loading: Text {
+            text: "Consultando las etiquetas…";
+            color: Theme.text-2;
+        }
+        if !root.labels-loading && root.labels.length == 0: Text {
+            text: "Esta cuenta no tiene etiquetas propias. Se crean en Gmail.";
+            color: Theme.text-2;
+            wrap: word-wrap;
+        }
+        for l in root.labels: Rectangle {
+            height: 34px;
+            border-radius: 6px;
+            background: lt-ta.has-hover ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 8px;
+                spacing: 10px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 4px;
+                    border-width: 2px;
+                    border-color: l.on ? Theme.accent : Theme.text-3;
+                    background: l.on ? Theme.accent : transparent;
+                    if l.on: Icon {
+                        d: Icons.check;
+                        size: 14px;
+                        tint: Theme.on-accent;
+                    }
+                }
+                Text {
+                    text: l.label;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+            lt-ta := TouchArea {
+                enabled: !root.labels-loading;
+                mouse-cursor: pointer;
+                clicked => {
+                    root.toggle-label(l.name, !l.on);
                 }
             }
         }
