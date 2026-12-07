@@ -1,7 +1,7 @@
 import { TextEdit, ListView, ScrollView, Palette, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, IconButton, Pill, Field, Chip, Avatar } from "widgets.slint";
+import { Tip, TipLayer, Icon, IconButton, Pill, Field, Chip, Avatar } from "widgets.slint";
 import { ComposeWindow } from "compose.slint";
 
 export { Theme, Icons, ComposeWindow }
@@ -284,18 +284,18 @@ component SyncDot inherits Rectangle {
             root.dim = !root.dim;
         }
     }
-    ta := TouchArea { }
-    if ta.has-hover && root.detail != "": Rectangle {
-        y: parent.height + 4px;
-        x: 0;
-        width: tip.preferred-width + 16px;
-        height: tip.preferred-height + 10px;
-        border-radius: 4px;
-        background: Theme.dark ? #e3e3e3 : #3c4043;
-        tip := Text {
-            text: root.state == 2 ? "Sincronizando…\n" + root.detail : root.detail;
-            color: Theme.dark ? #1f1f1f : #ffffff;
-            font-size: 12px;
+    ta := TouchArea {
+        changed has-hover => {
+            if (self.has-hover && root.detail != "") {
+                Tip.text = root.state == 2 ? "Sincronizando…\n" + root.detail : root.detail;
+                Tip.cx = root.absolute-position.x + root.width / 2;
+                Tip.top = root.absolute-position.y;
+                Tip.bottom = root.absolute-position.y + root.height;
+                Tip.above = false;
+                Tip.show = true;
+            } else if (!self.has-hover) {
+                Tip.show = false;
+            }
         }
     }
 }
@@ -1751,5 +1751,12 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+    // Avisos flotantes, encima de todo.
+    TipLayer {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
 }

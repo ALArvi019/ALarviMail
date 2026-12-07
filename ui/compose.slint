@@ -3,7 +3,7 @@
 import { TextEdit, Palette, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, IconButton, Pill, Chip } from "widgets.slint";
+import { Tip, TipLayer, Icon, IconButton, Pill, Chip } from "widgets.slint";
 
 // Una línea de destinatarios: etiqueta y campo de texto.
 component AddrLine inherits HorizontalLayout {
@@ -479,5 +479,12 @@ export component ComposeWindow inherits Window {
             font-size: 18px;
             font-weight: 600;
         }
+    }
+    // Avisos flotantes, encima de todo.
+    TipLayer {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
 }

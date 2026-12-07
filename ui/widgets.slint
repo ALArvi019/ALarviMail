@@ -1,5 +1,36 @@
 import { Theme } from "theme.slint";
 
+// Aviso flotante único por ventana. Los botones lo rellenan al pasar el ratón
+// y la ventana lo pinta encima de todo con TipLayer, así nunca queda tapado.
+export global Tip {
+    in-out property <string> text;
+    // Centro horizontal y bordes del elemento, en coordenadas de la ventana.
+    in-out property <length> cx;
+    in-out property <length> top;
+    in-out property <length> bottom;
+    in-out property <bool> above;
+    in-out property <bool> show;
+}
+
+export component TipLayer inherits Rectangle {
+    // Se coloca a pantalla completa como último hijo de la ventana.
+    if Tip.show && Tip.text != "": Rectangle {
+        property <length> h: tip.preferred-height + 10px;
+        property <bool> up: Tip.above || Tip.bottom + 4px + self.h > root.height;
+        x: max(4px, min(Tip.cx - self.width / 2, root.width - self.width - 4px));
+        y: self.up ? max(4px, Tip.top - self.h - 4px) : Tip.bottom + 4px;
+        width: tip.preferred-width + 16px;
+        height: self.h;
+        border-radius: 4px;
+        background: Theme.dark ? #e3e3e3 : #3c4043;
+        tip := Text {
+            text: Tip.text;
+            color: Theme.dark ? #1f1f1f : #ffffff;
+            font-size: 12px;
+        }
+    }
+}
+
 export component Icon inherits Path {
     in property <string> d;
     in property <color> tint: Theme.text-2;
@@ -38,22 +69,22 @@ export component IconButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: enabled ? pointer : default;
         clicked => {
+            Tip.show = false;
             if (enabled) {
                 root.clicked();
             }
         }
-    }
-    if ta.has-hover && tooltip != "": Rectangle {
-        y: root.tooltip-above ? -self.height - 4px : parent.height + 4px;
-        x: (parent.width - self.width) / 2;
-        width: tip.preferred-width + 16px;
-        height: 24px;
-        border-radius: 4px;
-        background: Theme.dark ? #e3e3e3 : #3c4043;
-        tip := Text {
-            text: root.tooltip;
-            color: Theme.dark ? #1f1f1f : #ffffff;
-            font-size: 12px;
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                Tip.text = root.tooltip;
+                Tip.cx = root.absolute-position.x + root.width / 2;
+                Tip.top = root.absolute-position.y;
+                Tip.bottom = root.absolute-position.y + root.height;
+                Tip.above = root.tooltip-above;
+                Tip.show = true;
+            } else if (!self.has-hover && Tip.text == root.tooltip) {
+                Tip.show = false;
+            }
         }
     }
 }
