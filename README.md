@@ -11,7 +11,7 @@ Los clientes de correo de escritorio actuales suelen ser una página web dentro 
 * Interfaz nativa con [Slint](https://slint.dev) y renderizado por software, sin navegador embebido ni contexto de GPU.
 * Un hilo por cuenta con una sola conexión IMAP. Sin runtime asíncrono.
 * Caché local en SQLite con la memoria limitada a unos 2 MB por conexión. La lista es virtual: solo existen en memoria las filas que se ven.
-* Los correos HTML se muestran como texto legible. Si hace falta verlos tal cual, un botón los abre en el navegador.
+* Los correos HTML se ven con su diseño, sin navegador embebido: litehtml los maqueta y los pinta en una imagen en un hilo aparte. Un botón cambia a la vista de texto, que se puede seleccionar y traducir.
 * Los diálogos de archivos y las notificaciones usan las herramientas del escritorio (`kdialog`, `zenity`, `notify-send`), sin cargar otro toolkit.
 
 Medido en un portátil con KDE en X11, versión release: unos 30 MB de RSS en total, de los que unos 5 MB son memoria propia de la aplicación. El resto son bibliotecas compartidas del sistema.
@@ -23,7 +23,7 @@ Medido en un portátil con KDE en X11, versión release: unos 30 MB de RSS en to
 * Modo claro, oscuro o el del sistema.
 * Buscador instantáneo sobre la caché local (SQLite FTS5, sin distinguir tildes) con los operadores de Gmail, y botón de filtros con los más usados. Al pulsar Intro, la misma búsqueda va al servidor.
 * Filtro de no leídos. La sincronización trae siempre todos los no leídos, aunque sean antiguos.
-* Correos HTML con formato: negrita, cursiva, listas y enlaces que se pueden pulsar, sin navegador embebido. En Gmail, un botón abre el mensaje en su web.
+* Correos HTML con su diseño (colores, tablas, botones e imágenes al pedirlas) y enlaces que se pueden pulsar. La vista de texto conserva negrita, cursiva, colores y enlaces. En Gmail, un botón abre el mensaje en su web.
 * Redactar en una ventana aparte, que se puede mover mientras consultas otros correos. Cc, Cco, adjuntos (también arrastrándolos a la ventana) y sugerencias de direcciones de quien te escribe y de a quien escribes.
 * Listas de destinatarios con nombre, por ejemplo una por cliente, que añaden de una vez Para y Cc.
 * Cuenta atrás antes de enviar, de 15 segundos por defecto, para poder cancelar.
@@ -203,6 +203,7 @@ Estructura:
 * `src/store.rs`: caché SQLite y búsqueda FTS5.
 * `src/mail.rs`: lectura de mensajes y construcción de los salientes.
 * `src/rich.rs`: HTML y texto plano a texto con estilos para mostrarlos.
+* `src/htmlview.rs`: hilo que pinta los correos HTML con su diseño y resuelve los clics en enlaces.
 * `src/oauth.rs`: OAuth2 de Google con PKCE y redirección local.
 * `ui/`: interfaz en Slint. `compose.slint` es la ventana de redactar.
 

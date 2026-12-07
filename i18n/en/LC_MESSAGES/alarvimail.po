@@ -594,3 +594,12 @@ msgstr "Ctrl + / Ctrl −"
 
 msgid "Agrandar o reducir la interfaz (Ctrl 0, como el sistema)"
 msgstr "Make the interface bigger or smaller (Ctrl 0, as the system)"
+
+msgid "Ver como texto"
+msgstr "View as text"
+
+msgid "Ver con su diseño"
+msgstr "View with its design"
+
+msgid "El mensaje sigue. Pulsa el botón de vista de texto para leerlo entero."
+msgstr "The message continues. Use the text view button to read all of it."

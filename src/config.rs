@@ -129,6 +129,9 @@ pub struct Config {
     /// lo pinta Gmail: los correos HTML están pensados para eso.
     #[serde(default)]
     pub light_body: bool,
+    /// Correos HTML con su diseño, pintados como en el navegador. Si no, como texto.
+    #[serde(default = "default_true")]
+    pub html_view: bool,
     /// Ancho de la barra lateral y de la lista, en píxeles lógicos.
     #[serde(default = "default_nav_width")]
     pub nav_width: f32,
@@ -223,6 +226,7 @@ impl Default for Config {
             compact: false,
             conversations: true,
             light_body: false,
+            html_view: true,
             nav_width: default_nav_width(),
             list_width: default_list_width(),
             nav_hidden: false,

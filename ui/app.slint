@@ -451,6 +451,17 @@ export component AppWindow inherits Window {
     in property <bool> r-starred;
     in property <bool> r-unread;
     in property <bool> r-has-html;
+    // Correo HTML pintado con su diseño: imagen, tamaño lógico y si se cortó.
+    in property <bool> r-html-available;
+    in property <bool> r-html-on;
+    in property <bool> r-html-pending;
+    in property <bool> r-html-cut;
+    in property <image> r-html-img;
+    in property <length> r-html-w;
+    in property <length> r-html-h;
+    callback body-resized(length);
+    callback html-click(length, length);
+    callback toggle-html();
     in property <string> r-web-label: "Ver en el navegador";
     in property <bool> r-in-inbox;
     in property <bool> r-in-trash;
@@ -1382,6 +1393,15 @@ export component AppWindow inherits Window {
                                         root.translate();
                                     }
                                 }
+                                if root.r-html-available: IconButton {
+                                    y: 6px;
+                                    icon: Icons.image;
+                                    tint: root.r-html-on || root.r-html-pending ? Theme.accent : Theme.text-2;
+                                    tooltip: root.r-html-on || root.r-html-pending ? @tr("Ver como texto") : @tr("Ver con su diseño");
+                                    clicked => {
+                                        root.toggle-html();
+                                    }
+                                }
                                 if root.r-is-gmail: IconButton {
                                     y: 6px;
                                     icon: Icons.label;
@@ -1597,22 +1617,60 @@ export component AppWindow inherits Window {
                                         font-size: 12px;
                                         font-italic: true;
                                     }
-                                    // Con tema oscuro, el correo va sobre papel blanco como en Gmail.
-                                    body-paper := Rectangle {
-                                        property <bool> paper: Theme.dark && root.light-body;
-                                        background: paper ? #ffffff : transparent;
-                                        border-radius: 10px;
-                                        VerticalLayout {
-                                            padding: body-paper.paper ? 18px : 0px;
-                                            StyledText {
-                                                text: root.r-body;
-                                                selectable: true;
-                                                default-color: body-paper.paper ? #1f1f1f : Theme.text;
-                                                default-font-size: 14px;
-                                                link-color: body-paper.paper ? #0b57d0 : Theme.accent;
-                                                selection-background-color: #0b57d059;
-                                                link-clicked(l) => {
-                                                    root.open-link(l);
+                                    // El cuerpo: con su diseño (una imagen pintada aparte) o como texto.
+                                    VerticalLayout {
+                                        init => {
+                                            root.body-resized(self.width);
+                                        }
+                                        changed width => {
+                                            root.body-resized(self.width);
+                                        }
+                                        if root.r-html-pending: Text {
+                                            text: @tr("Cargando…");
+                                            color: Theme.text-2;
+                                        }
+                                        if root.r-html-on: Rectangle {
+                                            height: root.r-html-h;
+                                            border-radius: 8px;
+                                            clip: true;
+                                            background: #ffffff;
+                                            Image {
+                                                x: 0;
+                                                y: 0;
+                                                width: root.r-html-w;
+                                                height: root.r-html-h;
+                                                source: root.r-html-img;
+                                            }
+                                            TouchArea {
+                                                clicked => {
+                                                    root.html-click(self.mouse-x, self.mouse-y);
+                                                }
+                                            }
+                                        }
+                                        if root.r-html-on && root.r-html-cut: Text {
+                                            text: @tr("El mensaje sigue. Pulsa el botón de vista de texto para leerlo entero.");
+                                            color: Theme.text-2;
+                                            font-size: 12px;
+                                            font-italic: true;
+                                            wrap: word-wrap;
+                                        }
+                                        // Con tema oscuro, el correo va sobre papel blanco como en Gmail.
+                                        if !root.r-html-on && !root.r-html-pending: body-paper := Rectangle {
+                                            property <bool> paper: Theme.dark && root.light-body;
+                                            background: paper ? #ffffff : transparent;
+                                            border-radius: 10px;
+                                            VerticalLayout {
+                                                padding: body-paper.paper ? 18px : 0px;
+                                                StyledText {
+                                                    text: root.r-body;
+                                                    selectable: true;
+                                                    default-color: body-paper.paper ? #1f1f1f : Theme.text;
+                                                    default-font-size: 14px;
+                                                    link-color: body-paper.paper ? #0b57d0 : Theme.accent;
+                                                    selection-background-color: #0b57d059;
+                                                    link-clicked(l) => {
+                                                        root.open-link(l);
+                                                    }
                                                 }
                                             }
                                         }

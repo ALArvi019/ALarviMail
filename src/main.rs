@@ -2,6 +2,7 @@
 
 mod badge;
 mod config;
+mod htmlview;
 mod ics;
 mod i18n;
 mod images;
@@ -293,6 +294,17 @@ struct State {
     tray: Option<Tray>,
     /// Mensaje cuyas imágenes se están mostrando.
     images_for: Option<i64>,
+    /// Vista con diseño de los correos HTML: el hilo que los pinta, el
+    /// mensaje y su HTML, si se está viendo como texto, sus imágenes y lo
+    /// último pedido, para no repetir.
+    html_view: Option<htmlview::HtmlView>,
+    html_src: Option<(i64, Arc<String>)>,
+    html_for: Option<i64>,
+    html_text: bool,
+    html_imgs: Vec<(String, Arc<Vec<u8>>)>,
+    html_key: Option<(i64, i32, i32, usize)>,
+    html_gen: u64,
+    body_width: f32,
     /// Bandeja de salida: comprobación periódica y envíos en marcha.
     outbox_timer: Option<slint::Timer>,
     in_flight: std::collections::HashSet<i64>,
@@ -423,6 +435,84 @@ impl State {
         zoom_window(self.ui().window(), self.base_scale, self.zoom);
         if let Some(cw) = &self.cw {
             zoom_window(cw.window(), self.base_scale, self.zoom);
+        }
+    }
+
+    /// Pide pintar con su diseño el correo abierto, si hace falta.
+    fn request_html(&mut self) {
+        let Some((id, src)) = self.html_src.clone() else { return };
+        if self.selected != Some(id) || self.html_text || self.body_width < 50.0 {
+            return;
+        }
+        let scale = self.ui().window().scale_factor();
+        let key = (id, self.body_width.round() as i32, (scale * 100.0).round() as i32, self.html_imgs.len());
+        if self.html_key == Some(key) {
+            return;
+        }
+        self.html_key = Some(key);
+        self.html_gen += 1;
+        let view = self.html_view.get_or_insert_with(|| {
+            htmlview::HtmlView::new(
+                |r| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|s| s.html_done(r));
+                    });
+                },
+                |url| {
+                    let lower = url.to_ascii_lowercase();
+                    if lower.starts_with("mailto:") {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|s| s.remote(&url));
+                        });
+                    } else if lower.starts_with("https://") || lower.starts_with("http://") {
+                        util::open_url(&url);
+                    }
+                },
+            )
+        });
+        view.render(id, self.html_gen, src, self.body_width, scale, self.html_imgs.clone());
+    }
+
+    fn html_done(&mut self, r: htmlview::Rendered) {
+        if self.selected != Some(r.id) || r.gen != self.html_gen || self.html_text {
+            return;
+        }
+        let buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&r.rgb, r.px_width, r.px_height);
+        drop(r.rgb);
+        let ui = self.ui();
+        ui.set_r_html_img(slint::Image::from_rgb8(buf));
+        ui.set_r_html_w(r.width);
+        ui.set_r_html_h(r.height);
+        ui.set_r_html_cut(r.truncated);
+        ui.set_r_html_pending(false);
+        ui.set_r_html_on(true);
+    }
+
+    /// Imágenes descargadas para el correo con diseño: se vuelve a pintar con ellas.
+    fn add_html_images(&mut self, id: i64, imgs: Vec<(String, Vec<u8>)>) {
+        if self.html_src.as_ref().map(|x| x.0) != Some(id) {
+            return;
+        }
+        self.html_imgs.extend(imgs.into_iter().map(|(u, b)| (u, Arc::new(b))));
+        let ui = self.ui();
+        ui.set_r_images_loading(false);
+        if !self.html_imgs.is_empty() {
+            ui.set_r_image_count(0);
+        }
+        self.request_html();
+    }
+
+    /// Vuelve a la vista de texto y suelta la imagen del correo.
+    fn html_off(&mut self) {
+        let ui = self.ui();
+        let had = ui.get_r_html_on();
+        ui.set_r_html_on(false);
+        ui.set_r_html_pending(false);
+        ui.set_r_html_img(slint::Image::default());
+        self.html_src = None;
+        self.html_key = None;
+        if had {
+            slint::Timer::single_shot(Duration::from_millis(200), util::trim_memory);
         }
     }
 
@@ -1088,7 +1178,26 @@ impl State {
                     (None, None) => rich::from_plain(text, MAX_BODY_CHARS),
                 };
                 ui.set_r_body(styled(&md, translated.unwrap_or(text)));
-                ui.set_r_translated(translated.is_some());
+                let is_translated = translated.is_some();
+                if self.html_for != Some(id) {
+                    self.html_for = Some(id);
+                    self.html_text = !self.cfg.html_view;
+                    self.html_imgs.clear();
+                }
+                ui.set_r_html_available(full.body_html.is_some());
+                match &full.body_html {
+                    Some(html) if !is_translated && !self.html_text => {
+                        if self.html_src.as_ref().map(|x| x.0) != Some(id) {
+                            self.html_src = Some((id, Arc::new(html.clone())));
+                            self.html_key = None;
+                            ui.set_r_html_on(false);
+                            ui.set_r_html_pending(true);
+                        }
+                        self.request_html();
+                    }
+                    _ => self.html_off(),
+                }
+                ui.set_r_translated(is_translated);
                 ui.set_r_loading(false);
                 let gmail = self.cfg.account(&full.row.account).is_some_and(|a| a.is_gmail());
                 ui.set_r_has_html(full.body_html.is_some() || gmail);
@@ -1112,6 +1221,8 @@ impl State {
                 ui.set_r_attachments(ModelRc::new(VecModel::from(atts)));
             }
             None => {
+                self.html_off();
+                ui.set_r_html_available(false);
                 ui.set_r_body(slint::StyledText::from_plain_text(&full.row.snippet));
                 ui.set_r_translated(false);
                 ui.set_r_loading(true);
@@ -1133,6 +1244,8 @@ impl State {
             }
         }
         let count = full.body_html.as_deref().map(|h| images::sources(h).len().min(images::MAX_IMAGES)).unwrap_or(0);
+        // Con diseño, las imágenes ya cargadas van dentro del correo.
+        let count = if self.html_src.is_some() && !self.html_imgs.is_empty() { 0 } else { count };
         ui.set_r_image_count(count as i32);
         // Abrir marca como leído el mensaje y, con conversaciones, el resto del hilo en esta carpeta.
         let siblings = if self.cfg.conversations { store::thread_in_folder(&self.db, id) } else { vec![id] };
@@ -2183,7 +2296,9 @@ impl State {
                 self.refresh_outbox();
             }
             Event::InlineImages { id, parts } => {
-                if self.images_for == Some(id) {
+                if self.html_src.as_ref().map(|x| x.0) == Some(id) {
+                    self.add_html_images(id, parts.into_iter().map(|(c, b)| (format!("cid:{c}"), b)).collect());
+                } else if self.images_for == Some(id) {
                     decode_images(id, parts.into_iter().map(|(_, b)| b).collect());
                 }
             }
@@ -2339,6 +2454,14 @@ fn main() -> Result<(), slint::PlatformError> {
         outbox_timer: None,
         tray: None,
         images_for: None,
+        html_view: None,
+        html_src: None,
+        html_for: None,
+        html_text: false,
+        html_imgs: Vec::new(),
+        html_key: None,
+        html_gen: 0,
+        body_width: 0.0,
         in_flight: std::collections::HashSet::new(),
         synced: HashMap::new(),
         send_timer: None,
@@ -2587,10 +2710,18 @@ fn main() -> Result<(), slint::PlatformError> {
             if !cids.is_empty() {
                 s.send_to(&full.row.account, Cmd::InlineImages { id, cids });
             }
+            let html_mode = s.html_src.as_ref().map(|x| x.0) == Some(id);
             if !remote.is_empty() {
                 let _ = std::thread::Builder::new().name("imagenes".into()).spawn(move || {
-                    let bytes: Vec<Vec<u8>> = remote.iter().take(images::MAX_IMAGES).filter_map(|u| images::download(u)).collect();
-                    decode_images(id, bytes);
+                    let got: Vec<(String, Vec<u8>)> =
+                        remote.into_iter().take(images::MAX_IMAGES).filter_map(|u| images::download(&u).map(|b| (u, b))).collect();
+                    if html_mode {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with(|s| s.add_html_images(id, got));
+                        });
+                    } else {
+                        decode_images(id, got.into_iter().map(|x| x.1).collect());
+                    }
                 });
             }
         });
@@ -2892,8 +3023,30 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_compact(compact);
         });
     });
+    ui.on_body_resized(|w| {
+        with(|s| {
+            s.body_width = w;
+            s.request_html();
+        });
+    });
+    ui.on_html_click(|x, y| {
+        with(|s| {
+            if let (Some(v), Some((id, _))) = (&s.html_view, &s.html_src) {
+                v.click(*id, x, y);
+            }
+        });
+    });
+    ui.on_toggle_html(|| {
+        with(|s| {
+            let Some(id) = s.selected else { return };
+            s.html_text = !s.html_text;
+            s.html_off();
+            s.show_message(id);
+        });
+    });
     ui.on_close_reading(|| {
         with(|s| {
+            s.html_off();
             s.selected = None;
             let ui = s.ui();
             ui.set_reading(false);
