@@ -220,15 +220,16 @@ component Dialog inherits Rectangle {
     TouchArea { }
     Rectangle {
         width: min(root.panel-width, root.width - 40px);
-        height: min(lay.preferred-height, root.height - 40px);
+        height: min(head.preferred-height + body.preferred-height + 20px, root.height - 40px);
         border-radius: 16px;
         background: Theme.surface;
         drop-shadow-blur: 24px;
         drop-shadow-color: Theme.shadow;
-        lay := VerticalLayout {
-            padding: 20px;
-            spacing: 12px;
-            HorizontalLayout {
+        clip: true;
+        VerticalLayout {
+            head := HorizontalLayout {
+                padding: 20px;
+                padding-bottom: 12px;
                 Text {
                     text: root.title;
                     font-size: 20px;
@@ -243,7 +244,18 @@ component Dialog inherits Rectangle {
                     }
                 }
             }
-            @children
+            // Si no cabe en la ventana, el contenido se desplaza.
+            Flickable {
+                vertical-stretch: 1;
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: parent.width;
+                    padding: 20px;
+                    padding-top: 0px;
+                    spacing: 12px;
+                    @children
+                }
+            }
         }
     }
 }
@@ -388,6 +400,8 @@ export component AppWindow inherits Window {
     in-out property <bool> account-open;
     in-out property <AccountForm> form;
     in property <string> form-error;
+    in property <styled-text> form-signature-preview;
+    callback signature-edited(string);
     in property <bool> form-busy;
     in-out property <string> theme-mode: "system";
     in-out property <bool> notifications: true;
@@ -1835,11 +1849,45 @@ export component AppWindow inherits Window {
                     color: Theme.text-2;
                     font-size: 12px;
                 }
-                TextEdit {
-                    height: 160px;
-                    text <=> root.form.signature;
-                    wrap: word-wrap;
-                    font-size: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    height: 170px;
+                    TextEdit {
+                        horizontal-stretch: 1;
+                        text <=> root.form.signature;
+                        wrap: word-wrap;
+                        font-size: 12px;
+                        edited(t) => {
+                            root.signature-edited(t);
+                        }
+                    }
+                    // Vista previa de cómo se verá la firma.
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.divider;
+                        clip: true;
+                        Flickable {
+                            x: 10px;
+                            y: 8px;
+                            width: parent.width - 20px;
+                            height: parent.height - 16px;
+                            content-height: sig-preview.preferred-height;
+                            sig-preview := StyledText {
+                                width: parent.width;
+                                text: root.form-signature-preview;
+                                default-color: Theme.text;
+                                default-font-size: 12px;
+                                link-color: Theme.accent;
+                            }
+                        }
+                        if root.form.signature == "": Text {
+                            text: "Vista previa";
+                            color: Theme.text-3;
+                            font-size: 12px;
+                        }
+                    }
                 }
             }
         }

@@ -1400,6 +1400,8 @@ impl State {
         };
         self.form_account = id.map(|s| s.to_string());
         ui.set_form(form);
+        let html = ui.get_form().signature.to_string();
+        ui.set_form_signature_preview(styled(&rich::from_html(&html, 20_000), &util::html_to_text(&html)));
         ui.set_form_error("".into());
         ui.set_form_busy(false);
         ui.set_account_open(true);
@@ -2116,6 +2118,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
         });
+    });
+    ui.on_signature_edited(|html| {
+        with(|s| s.ui().set_form_signature_preview(styled(&rich::from_html(&html, 20_000), &util::html_to_text(&html))));
     });
     ui.on_account_remove(|| {
         with(|s| s.remove_account());
