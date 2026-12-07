@@ -136,7 +136,7 @@ fn safe_url(u: &str) -> Option<String> {
 fn heading(segs: &mut [(String, Style)]) {
     let Some((first, _)) = segs.first() else { return };
     let hashes = first.chars().take_while(|c| *c == '#').count();
-    if hashes == 0 || hashes > 6 || first[hashes..].chars().next() != Some(' ') {
+    if hashes == 0 || hashes > 6 || !first[hashes..].starts_with(' ') {
         return;
     }
     segs[0].0.drain(..hashes + 1);

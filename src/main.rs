@@ -629,7 +629,7 @@ impl State {
         for a in &self.cfg.accounts {
             let last = self.synced.get(&a.id).copied();
             let failed = self.failed.get(&a.id).copied().unwrap_or(false);
-            let when = last.map(|t| util::time_of_day(t)).unwrap_or_else(|| "nunca".into());
+            let when = last.map(util::time_of_day).unwrap_or_else(|| "nunca".into());
             let state = if failed {
                 4
             } else if last.is_none_or(|t| now - t > stale_after) {
@@ -820,6 +820,7 @@ impl State {
         ui.set_c_signature_preview(preview.into());
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_compose(&mut self, account: &str, title: &str, to: &str, cc: &str, subject: &str, body: &str, ctx: ComposeCtx) {
         if self.cfg.accounts.is_empty() {
             self.ui().set_error("Añade una cuenta antes de escribir".into());
@@ -1671,7 +1672,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let token = token.to_string();
             let mut parts: Vec<String> = s.search.split_whitespace().map(String::from).collect();
             let open_ended = token.ends_with(':');
-            if !open_ended && parts.iter().any(|p| *p == token) {
+            if !open_ended && parts.contains(&token) {
                 parts.retain(|p| *p != token);
             } else {
                 // Los periodos se excluyen entre sí.
