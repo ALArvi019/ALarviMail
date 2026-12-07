@@ -1,6 +1,7 @@
 //! ALarviMail: cliente de correo nativo para Linux, ligero y con estilo Gmail.
 
 mod config;
+mod images;
 mod instance;
 mod mail;
 mod oauth;
@@ -55,6 +56,33 @@ fn list_label(l: &config::RecipientList) -> SharedString {
     let shown = people.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
     let more = people.len().saturating_sub(3);
     if more > 0 { format!("{}: {shown} y {more} más", l.name) } else { format!("{}: {shown}", l.name) }.into()
+}
+
+/// Decodifica en un hilo corto y añade las imágenes al mensaje abierto.
+fn decode_images(id: i64, blobs: Vec<Vec<u8>>) {
+    let _ = std::thread::Builder::new().name("decodificar".into()).spawn(move || {
+        let decoded: Vec<images::Decoded> = blobs.iter().filter_map(|b| images::decode(b)).take(images::MAX_IMAGES).collect();
+        drop(blobs);
+        let _ = slint::invoke_from_event_loop(move || {
+            with(|s| {
+                if s.images_for != Some(id) {
+                    return;
+                }
+                let ui = s.ui();
+                let model = ui.get_r_images();
+                if let Some(vm) = model.as_any().downcast_ref::<VecModel<slint::Image>>() {
+                    for d in decoded {
+                        if vm.row_count() >= images::MAX_IMAGES {
+                            break;
+                        }
+                        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&d.rgba, d.width, d.height);
+                        vm.push(slint::Image::from_rgba8(buf));
+                    }
+                }
+                ui.set_r_images_loading(false);
+            });
+        });
+    });
 }
 
 /// Hora de envío de las opciones de programar: en una hora, mañana a las 8
@@ -146,6 +174,8 @@ struct State {
     anchor: Option<i64>,
     /// Icono de la bandeja del sistema, si está activado.
     tray: Option<Tray>,
+    /// Mensaje cuyas imágenes se están mostrando.
+    images_for: Option<i64>,
     /// Bandeja de salida: comprobación periódica y envíos en marcha.
     outbox_timer: Option<slint::Timer>,
     in_flight: std::collections::HashSet<i64>,
@@ -885,6 +915,18 @@ impl State {
             }
         }
         ui.set_r_show_links(false);
+        // Imágenes: solo se cuentan; se cargan si se piden.
+        if self.images_for != Some(id) {
+            let had = self.images_for.take().is_some();
+            ui.set_r_images(ModelRc::default());
+            ui.set_r_images_loading(false);
+            if had {
+                // Al siguiente ciclo, cuando la interfaz ya ha soltado las imágenes.
+                slint::Timer::single_shot(Duration::from_millis(200), util::trim_memory);
+            }
+        }
+        let count = full.body_html.as_deref().map(|h| images::sources(h).len().min(images::MAX_IMAGES)).unwrap_or(0);
+        ui.set_r_image_count(count as i32);
         if !full.row.seen {
             let _ = store::set_flag_by_msgid(&self.db, &full.row.account, &full.message_id, "seen", true);
             let _ = store::set_flags(&self.db, &full.row.account, &full.row.folder, full.row.uid, true, full.row.flagged);
@@ -1246,7 +1288,10 @@ impl State {
         if let Some(cw) = self.cw.take() {
             let _ = cw.hide();
             // Se suelta fuera de su propio callback.
-            slint::Timer::single_shot(Duration::from_millis(50), move || drop(cw));
+            slint::Timer::single_shot(Duration::from_millis(50), move || {
+                drop(cw);
+                util::trim_memory();
+            });
         }
     }
 
@@ -1762,6 +1807,11 @@ impl State {
                 }
                 self.refresh_outbox();
             }
+            Event::InlineImages { id, parts } => {
+                if self.images_for == Some(id) {
+                    decode_images(id, parts.into_iter().map(|(_, b)| b).collect());
+                }
+            }
             Event::Labels { id, labels } => {
                 if self.selected == Some(id) {
                     self.fill_labels(&labels);
@@ -1910,6 +1960,7 @@ fn main() -> Result<(), slint::PlatformError> {
         pending_delete: Vec::new(),
         outbox_timer: None,
         tray: None,
+        images_for: None,
         in_flight: std::collections::HashSet::new(),
         synced: HashMap::new(),
         send_timer: None,
@@ -2140,6 +2191,29 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     cw.set_c_signature(!o.signature_html.is_empty());
                 }
+            }
+        });
+    });
+    ui.on_load_images(|| {
+        with(|s| {
+            let Some(id) = s.selected else { return };
+            let Some(full) = store::get_full(&s.db, id) else { return };
+            let Some(html) = full.body_html else { return };
+            let srcs = images::sources(&html);
+            let cids: Vec<String> = srcs.iter().filter_map(|u| u.strip_prefix("cid:").map(String::from)).collect();
+            let remote: Vec<String> = srcs.into_iter().filter(|u| u.starts_with("http")).collect();
+            s.images_for = Some(id);
+            let ui = s.ui();
+            ui.set_r_images(ModelRc::new(VecModel::<slint::Image>::default()));
+            ui.set_r_images_loading(true);
+            if !cids.is_empty() {
+                s.send_to(&full.row.account, Cmd::InlineImages { id, cids });
+            }
+            if !remote.is_empty() {
+                let _ = std::thread::Builder::new().name("imagenes".into()).spawn(move || {
+                    let bytes: Vec<Vec<u8>> = remote.iter().take(images::MAX_IMAGES).filter_map(|u| images::download(u)).collect();
+                    decode_images(id, bytes);
+                });
             }
         });
     });

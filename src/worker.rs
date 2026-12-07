@@ -30,6 +30,8 @@ pub enum Cmd {
     SaveDraft { msg: Box<crate::mail::Outgoing>, replace: Option<i64> },
     /// Etiquetas de Gmail de un mensaje, y ponerlas o quitarlas.
     GetLabels { id: i64 },
+    /// Imágenes incrustadas de un mensaje, por su Content-ID.
+    InlineImages { id: i64, cids: Vec<String> },
     SetLabel { id: i64, label: String, on: bool },
     /// Envío de la bandeja de salida (programado o pendiente de conexión).
     SendQueued { outbox_id: i64, msg: Box<crate::mail::Outgoing> },
@@ -53,6 +55,7 @@ pub enum Event {
     Sent { error: Option<String> },
     DraftSaved { error: Option<String> },
     Labels { id: i64, labels: Vec<String> },
+    InlineImages { id: i64, parts: Vec<(String, Vec<u8>)> },
     QueuedSent { outbox_id: i64, error: Option<String> },
     SearchResults { seq: u64, ids: Vec<i64> },
     Authorized { error: Option<String> },
@@ -387,6 +390,16 @@ impl Worker {
                         self.background.push_back(Cmd::SyncFolder(sent));
                     }
                 }
+            }
+            Cmd::InlineImages { id, cids } => {
+                let parts = match store::get_full(&self.db, id) {
+                    Some(full) => {
+                        let raw = self.fetch_raw(&full.row.folder, full.row.uid)?;
+                        crate::mail::inline_parts(&raw, &cids)
+                    }
+                    None => vec![],
+                };
+                self.emit(Event::InlineImages { id, parts });
             }
             Cmd::GetLabels { id } => {
                 let labels = self.labels(id)?;

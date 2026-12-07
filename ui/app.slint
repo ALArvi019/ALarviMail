@@ -434,6 +434,11 @@ export component AppWindow inherits Window {
     in property <[AttachItem]> r-attachments;
     in property <[string]> r-links;
     in-out property <bool> r-show-links: false;
+    // Imágenes del mensaje, solo si se piden.
+    in property <int> r-image-count;
+    in property <[image]> r-images;
+    in property <bool> r-images-loading;
+    callback load-images();
 
     // Ajustes y cuentas
     in-out property <bool> settings-open;
@@ -1398,6 +1403,30 @@ export component AppWindow inherits Window {
                                                     root.save-attachment(at.index);
                                                 }
                                             }
+                                        }
+                                    }
+                                    if root.r-image-count > 0 && root.r-images.length == 0: HorizontalLayout {
+                                        alignment: start;
+                                        Chip {
+                                            text: root.r-images-loading ? "Cargando imágenes…" : "Mostrar imágenes (" + root.r-image-count + ")";
+                                            icon: Icons.image;
+                                            clicked => {
+                                                if (!root.r-images-loading) {
+                                                    root.load-images();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for img in root.r-images: HorizontalLayout {
+                                        alignment: start;
+                                        Image {
+                                            source: img;
+                                            // Como mucho su tamaño, y si no cabe se encoge sin deformarse.
+                                            max-width: img.width * 1px;
+                                            preferred-width: img.width * 1px;
+                                            min-width: 0px;
+                                            height: self.width * img.height / max(1, img.width);
+                                            image-fit: contain;
                                         }
                                     }
                                     if root.r-links.length > 0: VerticalLayout {

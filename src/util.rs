@@ -72,6 +72,22 @@ pub fn time_of_day(ts: i64) -> String {
     Local.timestamp_opt(ts, 0).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
 }
 
+/// Devuelve al sistema la memoria libre que el reservador de glibc se guarda,
+/// tras soltar algo grande (imágenes, la ventana de redactar).
+pub fn trim_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: malloc_trim solo reorganiza el montón de glibc y no toca
+        // memoria en uso.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 /// Recoge el proceso hijo en un hilo corto para no dejar zombis.
 fn reap(mut child: std::process::Child) {
     std::thread::spawn(move || {

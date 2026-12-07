@@ -113,6 +113,20 @@ pub fn parse_body(raw: &[u8]) -> Body {
     Body { text, html, attachments }
 }
 
+/// Partes incrustadas por su Content-ID (las de `cid:` en el HTML).
+pub fn inline_parts(raw: &[u8], cids: &[String]) -> Vec<(String, Vec<u8>)> {
+    let Some(m) = MessageParser::new().parse(raw) else { return vec![] };
+    let mut out = Vec::new();
+    for part in m.parts() {
+        let Some(id) = part.content_id() else { continue };
+        let id = id.trim_matches(['<', '>']);
+        if cids.iter().any(|c| c == id) {
+            out.push((id.to_string(), part.decoded().into_owned()));
+        }
+    }
+    out
+}
+
 pub fn attachment_bytes(raw: &[u8], index: usize) -> Option<Vec<u8>> {
     let m = MessageParser::new().parse(raw)?;
     let out = m.attachments().nth(index).map(|p| p.decoded().into_owned());
