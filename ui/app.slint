@@ -431,6 +431,9 @@ export component AppWindow inherits Window {
     in property <[ThreadItem]> r-thread;
     in property <bool> conversations: true;
     callback set-conversations(bool);
+    // Cuerpo del correo sobre papel blanco aunque el tema sea oscuro.
+    in property <bool> light-body: false;
+    callback set-light-body(bool);
     in property <string> r-from;
     in property <string> r-from-addr;
     in property <string> r-initial;
@@ -1522,15 +1525,24 @@ export component AppWindow inherits Window {
                                         font-size: 12px;
                                         font-italic: true;
                                     }
-                                    StyledText {
-                                        text: root.r-body;
-                                        selectable: true;
-                                        default-color: Theme.text;
-                                        default-font-size: 14px;
-                                        link-color: Theme.accent;
-                                        selection-background-color: Theme.accent.with-alpha(0.35);
-                                        link-clicked(l) => {
-                                            root.open-link(l);
+                                    // Con tema oscuro, el correo va sobre papel blanco como en Gmail.
+                                    body-paper := Rectangle {
+                                        property <bool> paper: Theme.dark && root.light-body;
+                                        background: paper ? #ffffff : transparent;
+                                        border-radius: 10px;
+                                        VerticalLayout {
+                                            padding: body-paper.paper ? 18px : 0px;
+                                            StyledText {
+                                                text: root.r-body;
+                                                selectable: true;
+                                                default-color: body-paper.paper ? #1f1f1f : Theme.text;
+                                                default-font-size: 14px;
+                                                link-color: body-paper.paper ? #0b57d0 : Theme.accent;
+                                                selection-background-color: #0b57d059;
+                                                link-clicked(l) => {
+                                                    root.open-link(l);
+                                                }
+                                            }
                                         }
                                     }
                                     if root.r-attachments.length > 0: VerticalLayout {
@@ -1782,6 +1794,13 @@ export component AppWindow inherits Window {
                 active: root.conversations;
                 clicked => {
                     root.set-conversations(!root.conversations);
+                }
+            }
+            Chip {
+                text: @tr("Correo sobre fondo blanco");
+                active: root.light-body;
+                clicked => {
+                    root.set-light-body(!root.light-body);
                 }
             }
         }

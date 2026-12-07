@@ -122,6 +122,10 @@ pub struct Config {
     /// Agrupar la lista por conversaciones.
     #[serde(default = "default_true")]
     pub conversations: bool,
+    /// Cuerpo del correo sobre fondo blanco aunque el tema sea oscuro, como
+    /// lo pinta Gmail: los correos HTML están pensados para eso.
+    #[serde(default)]
+    pub light_body: bool,
     /// Filas de la lista más bajas y sin extracto.
     #[serde(default)]
     pub compact: bool,
@@ -200,6 +204,7 @@ impl Default for Config {
             tray: false,
             compact: false,
             conversations: true,
+            light_body: false,
             accounts: vec![],
         }
     }

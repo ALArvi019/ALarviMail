@@ -21,20 +21,100 @@ struct Style {
     em: bool,
     strike: bool,
     link: Option<String>,
+    /// Color del texto, `#rrggbb`, solo si se lee bien sobre el fondo.
+    color: Option<String>,
 }
 
 impl Style {
     fn plain(&self) -> bool {
-        !self.strong && !self.em && !self.strike && self.link.is_none()
+        !self.strong && !self.em && !self.strike && self.link.is_none() && self.color.is_none()
     }
 }
 
-/// HTML a Markdown de Slint. `max_chars` limita el texto visible.
-pub fn from_html(html: &str, max_chars: usize) -> String {
+/// Luminancia relativa (WCAG) de un color.
+fn luminance(r: u8, g: u8, b: u8) -> f32 {
+    let ch = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+}
+
+/// El color del correo si contrasta lo bastante con el fondo, y si no
+/// es casi el color normal del texto (entonces sobra).
+fn readable(r: u8, g: u8, b: u8, light: bool) -> Option<String> {
+    let l = luminance(r, g, b);
+    let (bg, text) = if light { (1.0, luminance(0x1f, 0x1f, 0x1f)) } else { (luminance(0x1f, 0x1f, 0x1f), luminance(0xe3, 0xe3, 0xe3)) };
+    let ratio = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+    if ratio(l, bg) < 3.0 || ratio(l, text) < 1.25 {
+        return None;
+    }
+    Some(format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+/// Texto alternativo de una imagen sin pintar: algunos correos lo traen
+/// con las entidades escapadas dos veces (`&amp;#x2192;`).
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("&#") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 2..];
+        let decoded = tail.find(';').filter(|&e| e <= 8).and_then(|e| {
+            let num = &tail[..e];
+            let code = match num.strip_prefix(['x', 'X']) {
+                Some(h) => u32::from_str_radix(h, 16).ok()?,
+                None => num.parse().ok()?,
+            };
+            Some((char::from_u32(code)?, e))
+        });
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &tail[e + 1..];
+            }
+            None => {
+                out.push_str("&#");
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Un `<div></div>` vacío separa líneas en el navegador (lo usan para dejar
+/// aire entre dos textos), pero html2text no lo pinta y los textos se pegan.
+fn empty_blocks_to_breaks(html: &str) -> std::borrow::Cow<'_, str> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut last = 0;
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<div").map(|i| i + from) {
+        from = i + 4;
+        let Some(gt) = lower[i..].find('>').map(|g| g + i) else { break };
+        if lower[gt + 1..].starts_with("</div>") {
+            out.push_str(&html[last..i]);
+            out.push_str("<br>");
+            last = gt + 7;
+            from = last;
+        }
+    }
+    if last == 0 {
+        return std::borrow::Cow::Borrowed(html);
+    }
+    out.push_str(&html[last..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// HTML a Markdown de Slint. `max_chars` limita el texto visible y `light`
+/// dice si el fondo es claro, para quedarse solo con los colores legibles.
+pub fn from_html(html: &str, max_chars: usize, light: bool) -> String {
     let lines = match html2text::config::rich()
+        .use_doc_css()
         .raw_mode(true)
         .no_link_wrapping()
-        .lines_from_read(html.as_bytes(), 100_000)
+        .lines_from_read(empty_blocks_to_breaks(html).as_bytes(), 100_000)
     {
         Ok(l) => l,
         Err(_) => return from_plain(&crate::util::html_to_text(html), max_chars),
@@ -52,15 +132,24 @@ pub fn from_html(html: &str, max_chars: usize) -> String {
                     RichAnnotation::Strikeout => st.strike = true,
                     RichAnnotation::Link(u) => st.link = safe_url(u),
                     RichAnnotation::Image(_) => image = true,
+                    RichAnnotation::Colour(c) => st.color = readable(c.r, c.g, c.b, light),
                     _ => {}
                 }
             }
-            if image && st.link.is_none() {
-                st.em = true;
+            let mut text = ts.s.clone();
+            if image {
+                text = decode_entities(&text);
+                // Las imágenes que no se pintan dejan su texto alternativo en gris.
+                if st.link.is_none() && text.trim().chars().count() > 2 {
+                    st.color = Some(if light { "#80868b" } else { "#7c7f84" }.to_string());
+                }
+            }
+            if st.link.is_some() {
+                st.color = None;
             }
             match segs.last_mut() {
-                Some((t, s)) if *s == st => t.push_str(&ts.s),
-                _ => segs.push((ts.s.clone(), st)),
+                Some((t, s)) if *s == st => t.push_str(&text),
+                _ => segs.push((text, st)),
             }
         }
         heading(&mut segs);
@@ -251,6 +340,11 @@ fn styled_into(p: &mut String, text: &str, st: &Style) {
         .filter(|(on, _)| *on)
         .map(|(_, m)| *m)
         .collect();
+    if let Some(c) = &st.color {
+        p.push_str("<font color=\"");
+        p.push_str(c);
+        p.push_str("\">");
+    }
     if st.link.is_some() {
         p.push('[');
     }
@@ -263,6 +357,9 @@ fn styled_into(p: &mut String, text: &str, st: &Style) {
         p.push_str("](<");
         p.push_str(u);
         p.push_str(">)");
+    }
+    if st.color.is_some() {
+        p.push_str("</font>");
     }
     escape_into(p, trail);
 }
@@ -293,13 +390,32 @@ mod tests {
             "<h2>Hola (equipo)</h2><p>Esto es <b>muy</b> <i>importante</i>, mira <a href=\"https://example.com/a?b=1&c=2\">el enlace</a>.</p>\
              <ul><li>uno</li><li>dos *raro* _x_ `y` #z</li></ul><blockquote>cita</blockquote>\
              <p><b>(entre paréntesis)</b><b><i>doble</i></b> <s>tachado</s> <a href=\"javascript:alert(1)\">malo</a></p>\
-             <table><tr><td>a</td><td>b</td></tr></table><img src=\"x.png\" alt=\"logo\">",
+             <table><tr><td>a</td><td>b</td></tr></table><img src=\"x.png\" alt=\"logo\">\
+             <p style=\"color:#de350b\">rojo</p><p style=\"color:#fafafa\">casi blanco</p>\
+             <span style=\"display:none\">oculto</span><img src=\"f.png\" alt=\"&amp;#x2192;\">",
             100_000,
+            true,
         );
         parses(&md);
         assert!(md.contains("](<https://example.com/a?b=1&c=2>)"));
         assert!(md.contains("**"));
         assert!(!md.contains("javascript"));
+        assert!(md.contains("<font color=\"#de350b\">"));
+        assert!(!md.contains("#fafafa"));
+        assert!(!md.contains("oculto"));
+        assert!(md.contains('→'));
+    }
+
+    #[test]
+    fn div_vacio_separa_lineas() {
+        assert_eq!(empty_blocks_to_breaks("a<DIV style=\"height:1em\"></div>b<div>c</div>"), "a<br>b<div>c</div>");
+        let md = from_html("<span>uno</span><div style=\"height:0.5em\"></div><span>dos</span>", 1000, true);
+        assert!(!md.contains("unodos"));
+    }
+
+    #[test]
+    fn entidades_en_texto_alternativo() {
+        assert_eq!(decode_entities("a&#x2192;b&#65;&#zz;"), "a→bA&#zz;");
     }
 
     #[test]
@@ -316,3 +432,4 @@ mod tests {
         assert!(md.contains("recortado"));
     }
 }
+

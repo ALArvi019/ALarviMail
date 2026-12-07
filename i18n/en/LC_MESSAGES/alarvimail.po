@@ -552,3 +552,6 @@ msgstr "1 email"
 
 msgid " correos"
 msgstr " emails"
+
+msgid "Correo sobre fondo blanco"
+msgstr "Email on a white background"

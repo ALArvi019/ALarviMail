@@ -1,5 +1,6 @@
 //! ALarviMail: cliente de correo nativo para Linux, ligero y con estilo Gmail.
 
+mod badge;
 mod config;
 mod ics;
 mod i18n;
@@ -149,6 +150,8 @@ struct ComposeCtx {
 
 struct State {
     ui: slint::Weak<AppWindow>,
+    /// Tema oscuro aplicado ahora mismo.
+    dark: bool,
     cfg: Config,
     db: rusqlite::Connection,
     workers: HashMap<String, Sender<Cmd>>,
@@ -304,13 +307,20 @@ impl State {
         }
     }
 
-    fn apply_theme(&self) {
+    /// El cuerpo del mensaje se pinta sobre fondo claro.
+    fn light_body(&self) -> bool {
+        !self.dark || self.cfg.light_body
+    }
+
+    fn apply_theme(&mut self) {
         let dark = match self.cfg.theme.as_str() {
             "dark" => true,
             "light" => false,
             _ => system_prefers_dark(),
         };
+        self.dark = dark;
         let ui = self.ui();
+        ui.set_light_body(self.cfg.light_body);
         ui.set_theme_mode(self.cfg.theme.clone().into());
         ui.invoke_apply_theme(dark);
         if let Some(cw) = &self.cw {
@@ -350,11 +360,13 @@ impl State {
     fn refresh_nav(&self) {
         let ids = self.account_ids();
         let unread: HashMap<String, u32> = store::unread_by_role(&self.db, &ids).into_iter().collect();
+        let all: Vec<String> = self.cfg.accounts.iter().map(|a| a.id.clone()).collect();
+        let inbox_unread = if all == ids { unread.get("inbox").copied() } else { None }
+            .unwrap_or_else(|| store::unread_by_role(&self.db, &all).into_iter().find(|(r, _)| r == "inbox").map(|x| x.1).unwrap_or(0));
         if let Some(tray) = &self.tray {
-            let all: Vec<String> = self.cfg.accounts.iter().map(|a| a.id.clone()).collect();
-            let n = store::unread_by_role(&self.db, &all).into_iter().find(|(r, _)| r == "inbox").map(|x| x.1).unwrap_or(0);
-            tray.set_unread(n as i32);
+            tray.set_unread(inbox_unread as i32);
         }
+        badge::set(inbox_unread);
         let roles = [
             ("inbox", "Recibidos", "inbox"),
             ("flagged", "Destacados", "star"),
@@ -951,7 +963,7 @@ impl State {
                 };
                 let md = match (translated, &full.body_html) {
                     (Some(t), _) => rich::from_plain(t, MAX_BODY_CHARS),
-                    (None, Some(html)) => rich::from_html(html, MAX_BODY_CHARS),
+                    (None, Some(html)) => rich::from_html(html, MAX_BODY_CHARS, self.light_body()),
                     (None, None) => rich::from_plain(text, MAX_BODY_CHARS),
                 };
                 ui.set_r_body(styled(&md, translated.unwrap_or(text)));
@@ -1725,7 +1737,7 @@ impl State {
         self.form_account = id.map(|s| s.to_string());
         ui.set_form(form);
         let html = ui.get_form().signature.to_string();
-        ui.set_form_signature_preview(styled(&rich::from_html(&html, 20_000), &util::html_to_text(&html)));
+        ui.set_form_signature_preview(styled(&rich::from_html(&html, 20_000, !self.dark), &util::html_to_text(&html)));
         ui.set_form_error("".into());
         ui.set_form_busy(false);
         ui.set_account_open(true);
@@ -2075,6 +2087,7 @@ fn main() -> Result<(), slint::PlatformError> {
         statuses: HashMap::new(),
         translation: None,
         show_translation: false,
+        dark: false,
         cw: None,
         checked: Vec::new(),
         anchor: None,
@@ -2581,6 +2594,16 @@ fn main() -> Result<(), slint::PlatformError> {
             s.ui().set_scale_pct(pct);
         });
     });
+    ui.on_set_light_body(|on| {
+        with(|s| {
+            s.cfg.light_body = on;
+            let _ = s.cfg.save();
+            s.ui().set_light_body(on);
+            if let Some(id) = s.selected {
+                s.show_message(id);
+            }
+        });
+    });
     ui.on_set_conversations(|on| {
         with(|s| {
             s.cfg.conversations = on;
@@ -2686,7 +2709,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     ui.on_signature_edited(|html| {
-        with(|s| s.ui().set_form_signature_preview(styled(&rich::from_html(&html, 20_000), &util::html_to_text(&html))));
+        with(|s| s.ui().set_form_signature_preview(styled(&rich::from_html(&html, 20_000, !s.dark), &util::html_to_text(&html))));
     });
     ui.on_account_remove(|| {
         with(|s| s.remove_account());
