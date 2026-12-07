@@ -42,6 +42,24 @@ pub fn run_filter(cmd: &str, input: &str) -> Result<String, String> {
     }
 }
 
+/// Codifica un texto para usarlo dentro de una URL.
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Hora local `HH:MM` de una marca de tiempo.
+pub fn time_of_day(ts: i64) -> String {
+    Local.timestamp_opt(ts, 0).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
+}
+
 /// Recoge el proceso hijo en un hilo corto para no dejar zombis.
 fn reap(mut child: std::process::Child) {
     std::thread::spawn(move || {

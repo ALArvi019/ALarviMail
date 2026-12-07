@@ -105,6 +105,15 @@ struct State {
     show_translation: bool,
     /// Ventana de redacción, solo mientras está abierta.
     cw: Option<ComposeWindow>,
+    /// Mensajes marcados para acciones en lote, y el último clic para Mayús.
+    checked: Vec<i64>,
+    anchor: Option<i64>,
+    /// Por cuenta: última sincronización correcta y si la última vez falló.
+    synced: HashMap<String, i64>,
+    /// Cuenta atrás del envío en curso.
+    send_timer: Option<slint::Timer>,
+    send_left: u32,
+    failed: HashMap<String, bool>,
     /// Texto anterior al último cambio de la IA, para deshacerlo.
     ai_undo: Option<String>,
 }
@@ -245,6 +254,7 @@ impl State {
         ui.set_recipient_lists(ModelRc::new(VecModel::from(lists)));
         ui.set_ai_available(self.cfg.ai_enabled());
         ui.set_ai_style(self.cfg.ai_style.clone().into());
+        ui.set_send_delay(self.cfg.send_delay as i32);
     }
 
     fn refresh_nav(&self) {
@@ -384,6 +394,7 @@ impl State {
                     unread: !r.seen,
                     starred: r.flagged,
                     attach: r.has_attach,
+                    checked: self.checked.contains(&r.id),
                 }
             })
             .collect();
@@ -401,6 +412,109 @@ impl State {
         let ui = self.ui();
         ui.set_list_title(self.list_title().into());
         ui.set_unread_only(self.unread_only);
+        let before = self.checked.len();
+        self.checked.retain(|id| self.row_ids.contains(id));
+        ui.set_checked_count(self.checked.len() as i32);
+        if before != self.checked.len() {
+            self.sync_checked();
+        }
+    }
+
+    /// Pinta en la lista qué filas están marcadas, sin reconstruirla.
+    fn sync_checked(&self) {
+        for i in 0..self.rows.row_count() {
+            if let Some(mut r) = self.rows.row_data(i) {
+                let on = self.checked.contains(&(r.id as i64));
+                if r.checked != on {
+                    r.checked = on;
+                    self.rows.set_row_data(i, r);
+                }
+            }
+        }
+        self.ui().set_checked_count(self.checked.len() as i32);
+    }
+
+    /// Clic en una fila: normal abre, Ctrl marca o desmarca, Mayús marca un tramo.
+    fn row_clicked(&mut self, id: i64, shift: bool, ctrl: bool) {
+        if !shift && !ctrl {
+            self.anchor = Some(id);
+            if !self.checked.is_empty() {
+                self.checked.clear();
+                self.sync_checked();
+            }
+            self.show_message(id);
+            return;
+        }
+        if self.checked.is_empty() {
+            if let Some(sel) = self.selected {
+                self.checked.push(sel);
+            }
+        }
+        if shift {
+            let from = self.anchor.or(self.selected).and_then(|a| self.row_ids.iter().position(|x| *x == a));
+            let to = self.row_ids.iter().position(|x| *x == id);
+            if let (Some(a), Some(b)) = (from, to) {
+                for &rid in &self.row_ids[a.min(b)..=a.max(b)] {
+                    if !self.checked.contains(&rid) {
+                        self.checked.push(rid);
+                    }
+                }
+            }
+        } else if let Some(p) = self.checked.iter().position(|x| *x == id) {
+            self.checked.remove(p);
+        } else {
+            self.checked.push(id);
+        }
+        self.anchor = Some(id);
+        self.sync_checked();
+    }
+
+    /// Mensajes a los que afecta una acción: los marcados o el abierto.
+    fn targets(&self) -> Vec<i64> {
+        if self.checked.is_empty() {
+            self.selected.into_iter().collect()
+        } else {
+            self.checked.clone()
+        }
+    }
+
+    fn bulk(&mut self, action: &str) {
+        match action {
+            "clear" => {
+                self.checked.clear();
+                self.sync_checked();
+            }
+            "read" | "unread" => {
+                let on = action == "read";
+                for id in self.targets() {
+                    let Some(full) = store::get_full(&self.db, id) else { continue };
+                    if full.row.seen == on {
+                        continue;
+                    }
+                    let _ = store::set_flag_by_msgid(&self.db, &full.row.account, &full.message_id, "seen", on);
+                    let _ = store::set_flags(&self.db, &full.row.account, &full.row.folder, full.row.uid, on, full.row.flagged);
+                    self.send_to(&full.row.account, Cmd::SetSeen { id, on });
+                }
+                if !on && self.checked.is_empty() {
+                    // Como en Gmail: al marcar como no leído el abierto, se cierra.
+                    self.selected = None;
+                    let ui = self.ui();
+                    ui.set_reading(false);
+                    ui.set_selected_id(-1);
+                } else if let Some(sel) = self.selected {
+                    self.ui().set_r_unread(!on && self.targets().contains(&sel));
+                }
+                self.checked.clear();
+                self.refresh_all();
+                self.sync_checked();
+            }
+            role => {
+                let ids = self.targets();
+                self.checked.clear();
+                self.move_ids(&ids, role);
+                self.sync_checked();
+            }
+        }
     }
 
     fn refresh_all(&mut self) {
@@ -423,7 +537,40 @@ impl State {
             })
             .collect::<Vec<_>>()
             .join("  ·  ");
-        self.ui().set_status(text.into());
+        let ui = self.ui();
+        ui.set_status(text.into());
+        // Punto de estado: 0 sin cuentas, 1 al día, 2 sincronizando, 3 con retraso, 4 con error.
+        let now = chrono::Utc::now().timestamp();
+        let stale_after = (self.cfg.poll_minutes.max(1) * 60 * 3) as i64;
+        let busy = self.statuses.values().any(|t| !t.is_empty());
+        let mut lines = Vec::new();
+        let mut worst = 1;
+        for a in &self.cfg.accounts {
+            let last = self.synced.get(&a.id).copied();
+            let failed = self.failed.get(&a.id).copied().unwrap_or(false);
+            let when = last.map(|t| util::time_of_day(t)).unwrap_or_else(|| "nunca".into());
+            let state = if failed {
+                4
+            } else if last.is_none_or(|t| now - t > stale_after) {
+                3
+            } else {
+                1
+            };
+            worst = worst.max(state);
+            let tail = if failed { ", con error" } else { "" };
+            lines.push(format!("{}: última sincronización {when}{tail}", a.email));
+        }
+        let state = if self.cfg.accounts.is_empty() {
+            0
+        } else if busy && worst < 4 {
+            2
+        } else {
+            worst
+        };
+        ui.set_sync_state(state);
+        let last = self.synced.values().max().map(|t| util::time_of_day(*t)).unwrap_or_default();
+        ui.set_sync_label(if last.is_empty() { "".into() } else { last.into() });
+        ui.set_sync_detail(lines.join("\n").into());
     }
 
     fn show_message(&mut self, id: i64) {
@@ -470,7 +617,9 @@ impl State {
                 ui.set_r_body(styled(&md, translated.unwrap_or(text)));
                 ui.set_r_translated(translated.is_some());
                 ui.set_r_loading(false);
-                ui.set_r_has_html(full.body_html.is_some());
+                let gmail = self.cfg.account(&full.row.account).is_some_and(|a| a.is_gmail());
+                ui.set_r_has_html(full.body_html.is_some() || gmail);
+                ui.set_r_web_label(if gmail { "Abrir en Gmail" } else { "Ver en el navegador" }.into());
                 let links = full.body_html.as_deref().map(|h| util::extract_links(h, 60)).unwrap_or_default();
                 let links: Vec<SharedString> = links.into_iter().map(Into::into).collect();
                 ui.set_r_links(ModelRc::new(VecModel::from(links)));
@@ -524,18 +673,31 @@ impl State {
 
     /// Tras archivar o borrar, se abre el siguiente como hace Gmail.
     fn move_selected(&mut self, to_role: &str) {
-        let Some(id) = self.selected else { return };
-        let Some(full) = store::get_full(&self.db, id) else { return };
-        // El hilo de la cuenta borra la fila de la caché cuando el servidor confirma.
-        self.send_to(&full.row.account, Cmd::Move { id, to_role: to_role.to_string() });
-        let pos = self.row_ids.iter().position(|x| *x == id);
-        self.row_ids.retain(|x| *x != id);
-        if let Some(p) = pos {
-            if p < self.rows.row_count() {
-                self.rows.remove(p);
+        self.bulk(to_role);
+    }
+
+    fn move_ids(&mut self, ids: &[i64], to_role: &str) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut first_pos = None;
+        for &id in ids {
+            let Some(full) = store::get_full(&self.db, id) else { continue };
+            // El hilo de la cuenta borra la fila de la caché cuando el servidor confirma.
+            self.send_to(&full.row.account, Cmd::Move { id, to_role: to_role.to_string() });
+            if let Some(p) = self.row_ids.iter().position(|x| *x == id) {
+                self.row_ids.remove(p);
+                if p < self.rows.row_count() {
+                    self.rows.remove(p);
+                }
+                first_pos = Some(first_pos.map_or(p, |f: usize| f.min(p)));
             }
         }
-        let next = pos.and_then(|p| self.row_ids.get(p).or_else(|| self.row_ids.last()).copied());
+        // Si el abierto no se ha movido, se queda como está.
+        if self.selected.is_some_and(|s| !ids.contains(&s)) {
+            return;
+        }
+        let next = first_pos.and_then(|p| self.row_ids.get(p).or_else(|| self.row_ids.last()).copied());
         match next {
             Some(n) => self.show_message(n),
             None => {
@@ -557,19 +719,6 @@ impl State {
             self.ui().set_r_starred(on);
         }
         self.refresh_list();
-    }
-
-    fn mark_unread(&mut self) {
-        let Some(id) = self.selected else { return };
-        let Some(full) = store::get_full(&self.db, id) else { return };
-        let _ = store::set_flag_by_msgid(&self.db, &full.row.account, &full.message_id, "seen", false);
-        let _ = store::set_flags(&self.db, &full.row.account, &full.row.folder, full.row.uid, false, full.row.flagged);
-        self.send_to(&full.row.account, Cmd::SetSeen { id, on: false });
-        self.selected = None;
-        let ui = self.ui();
-        ui.set_reading(false);
-        ui.set_selected_id(-1);
-        self.refresh_all();
     }
 
     // Redactar
@@ -650,8 +799,39 @@ impl State {
         cw.on_send(|| {
             with(|s| s.send());
         });
+        // Ficheros soltados sobre la ventana: se adjuntan (X11; winit aún no lo da en Wayland).
+        {
+            use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+            cw.window().on_winit_window_event(|_, ev| {
+                match ev {
+                    WindowEvent::HoveredFile(_) => {
+                        with(|s| s.cwh().map(|c| c.set_drop_hover(true)));
+                    }
+                    WindowEvent::HoveredFileCancelled => {
+                        with(|s| s.cwh().map(|c| c.set_drop_hover(false)));
+                    }
+                    WindowEvent::DroppedFile(path) => {
+                        let p = path.to_string_lossy().into_owned();
+                        with(|s| {
+                            if path.is_file() && !s.compose.attachments.contains(&p) {
+                                s.compose.attachments.push(p);
+                                s.refresh_compose_attachments();
+                            }
+                            if let Some(c) = s.cwh() {
+                                c.set_drop_hover(false);
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+                EventResult::Propagate
+            });
+        }
         cw.on_discard(|| {
             with(|s| s.close_compose());
+        });
+        cw.on_cancel_send(|| {
+            with(|s| s.cancel_send());
         });
         cw.window().on_close_requested(|| {
             with(|s| s.close_compose());
@@ -759,6 +939,9 @@ impl State {
 
     /// Cierra la ventana de redacción y libera su memoria.
     fn close_compose(&mut self) {
+        // Cerrar la ventana durante la cuenta atrás cancela el envío.
+        self.send_timer = None;
+        self.send_left = 0;
         self.compose = ComposeCtx::default();
         self.ai_undo = None;
         if let Some(cw) = self.cw.take() {
@@ -922,11 +1105,53 @@ impl State {
         self.open_compose(&acc.id, &format!("Responder: {subject}"), &to, &cc, &subj, "", ctx);
     }
 
+    /// Valida y arranca la cuenta atrás. El mensaje se construye al acabar,
+    /// así que lo corregido durante la espera también se envía.
     fn send(&mut self) {
         let Some(ui) = self.cwh() else { return };
+        if self.send_timer.is_some() {
+            return;
+        }
+        if let Err(e) = self.outgoing().and_then(|o| mail::build(&o).map(|_| ())) {
+            ui.set_c_error(e.into());
+            return;
+        }
+        ui.set_c_error("".into());
+        if self.cfg.send_delay == 0 {
+            self.do_send();
+            return;
+        }
+        self.send_left = self.cfg.send_delay;
+        ui.set_c_countdown(self.send_left as i32);
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+            with(|s| {
+                s.send_left = s.send_left.saturating_sub(1);
+                if let Some(c) = s.cwh() {
+                    c.set_c_countdown(s.send_left as i32);
+                }
+                if s.send_left == 0 {
+                    s.send_timer = None;
+                    s.do_send();
+                }
+            });
+        });
+        self.send_timer = Some(timer);
+    }
+
+    fn cancel_send(&mut self) {
+        self.send_timer = None;
+        self.send_left = 0;
+        if let Some(c) = self.cwh() {
+            c.set_c_countdown(0);
+        }
+    }
+
+    fn outgoing(&self) -> Result<mail::Outgoing, String> {
+        let ui = self.cwh().ok_or("sin ventana de redacción")?;
         let idx = ui.get_c_from().max(0) as usize;
-        let Some(acc) = self.cfg.accounts.get(idx).cloned() else { return };
-        let o = mail::Outgoing {
+        let acc = self.cfg.accounts.get(idx).ok_or("sin cuenta")?;
+        Ok(mail::Outgoing {
             from_name: acc.name.clone(),
             from_addr: acc.email.clone(),
             to: ui.get_c_to().to_string(),
@@ -940,15 +1165,29 @@ impl State {
             attachments: self.compose.attachments.clone(),
             quoted_html: self.compose.quoted_html.clone(),
             quoted_text: self.compose.quoted_text.clone(),
+        })
+    }
+
+    fn do_send(&mut self) {
+        let Some(ui) = self.cwh() else { return };
+        ui.set_c_countdown(0);
+        let idx = ui.get_c_from().max(0) as usize;
+        let Some(acc_id) = self.cfg.accounts.get(idx).map(|a| a.id.clone()) else { return };
+        let o = match self.outgoing() {
+            Ok(o) => o,
+            Err(e) => {
+                ui.set_c_error(e.into());
+                return;
+            }
         };
-        // Se valida aquí para avisar sin esperar al hilo.
+        // Se valida otra vez por si se editó durante la cuenta atrás.
         if let Err(e) = mail::build(&o) {
             ui.set_c_error(e.into());
             return;
         }
         ui.set_c_error("".into());
         ui.set_c_sending(true);
-        self.send_to(&acc.id, Cmd::Send(Box::new(o)));
+        self.send_to(&acc_id, Cmd::Send(Box::new(o)));
     }
 
     // Cuentas
@@ -1115,7 +1354,13 @@ impl State {
                 self.statuses.insert(account, text);
                 self.update_status();
             }
+            Event::Synced { account } => {
+                self.synced.insert(account.clone(), chrono::Utc::now().timestamp());
+                self.failed.insert(account, false);
+                self.update_status();
+            }
             Event::Error { account, text } => {
+                self.failed.insert(account.clone(), true);
                 let email = self.cfg.account(&account).map(|a| a.email.clone()).unwrap_or_default();
                 ui.set_error(format!("{email}: {text}").into());
                 self.statuses.insert(account, String::new());
@@ -1252,6 +1497,12 @@ fn main() -> Result<(), slint::PlatformError> {
         translation: None,
         show_translation: false,
         cw: None,
+        checked: Vec::new(),
+        anchor: None,
+        synced: HashMap::new(),
+        send_timer: None,
+        send_left: 0,
+        failed: HashMap::new(),
         ai_undo: None,
         form_account: None,
     };
@@ -1408,7 +1659,13 @@ fn main() -> Result<(), slint::PlatformError> {
         with(|s| s.move_selected("inbox"));
     });
     ui.on_mark_unread(|| {
-        with(|s| s.mark_unread());
+        with(|s| s.bulk("unread"));
+    });
+    ui.on_row_clicked(|id, shift, ctrl| {
+        with(|s| s.row_clicked(id as i64, shift, ctrl));
+    });
+    ui.on_bulk(|action| {
+        with(|s| s.bulk(&action));
     });
     ui.on_reply(|| {
         with(|s| s.reply("one"));
@@ -1423,6 +1680,19 @@ fn main() -> Result<(), slint::PlatformError> {
         with(|s| {
             let Some(id) = s.selected else { return };
             let Some(full) = store::get_full(&s.db, id) else { return };
+            // En Gmail se abre el mensaje en su web, buscándolo por su Message-ID.
+            if let Some(acc) = s.cfg.account(&full.row.account).filter(|a| a.is_gmail()) {
+                let mid = full.message_id.trim().trim_start_matches('<').trim_end_matches('>');
+                if !mid.is_empty() {
+                    let url = format!(
+                        "https://mail.google.com/mail/?authuser={}#search/rfc822msgid%3A{}",
+                        util::url_encode(&acc.email),
+                        util::url_encode(mid)
+                    );
+                    util::open_url(&url);
+                    return;
+                }
+            }
             let Some(html) = full.body_html else { return };
             let dir = config::runtime_dir();
             let _ = std::fs::create_dir_all(&dir);
@@ -1536,6 +1806,13 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_list_open(false);
             s.refresh_accounts();
             s.refresh_compose_groups();
+        });
+    });
+    ui.on_set_send_delay(|secs| {
+        with(|s| {
+            s.cfg.send_delay = secs.max(0) as u32;
+            let _ = s.cfg.save();
+            s.ui().set_send_delay(secs);
         });
     });
     ui.on_save_ai_style(|text| {

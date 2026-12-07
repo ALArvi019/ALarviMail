@@ -17,6 +17,7 @@ export struct MsgRow {
     unread: bool,
     starred: bool,
     attach: bool,
+    checked: bool,
 }
 
 export struct NavItem {
@@ -110,14 +111,17 @@ component MessageRow inherits Rectangle {
     in property <MsgRow> m;
     in property <bool> selected;
     in property <bool> show-tone;
-    callback clicked;
+    // Clic con Mayús o Ctrl para seleccionar varios.
+    callback clicked(bool, bool);
     callback star;
     height: 76px;
-    background: selected ? Theme.row-selected : (ta.has-hover ? (m.unread ? Theme.row-unread.mix(Theme.hover, 0.85) : Theme.hover) : (m.unread ? Theme.row-unread : Theme.row-read));
+    background: m.checked ? Theme.nav-selected : selected ? Theme.row-selected : (ta.has-hover ? (m.unread ? Theme.row-unread.mix(Theme.hover, 0.85) : Theme.hover) : (m.unread ? Theme.row-unread : Theme.row-read));
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => {
-            root.clicked();
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                root.clicked(e.modifiers.shift, e.modifiers.control);
+            }
         }
     }
     if show-tone: Rectangle {
@@ -237,8 +241,62 @@ component Dialog inherits Rectangle {
     }
 }
 
+// Punto de color con el estado de la sincronización. Parpadea mientras sincroniza.
+component SyncDot inherits Rectangle {
+    in property <int> state;
+    in property <string> label;
+    in property <string> detail;
+    property <bool> dim;
+    property <color> tone: state == 1 ? #1e8e3e : state == 2 ? #f9ab00 : state == 3 ? #e8710a : state == 4 ? #d93025 : #9aa0a6;
+    width: lay.preferred-width;
+    height: 28px;
+    lay := HorizontalLayout {
+        spacing: 6px;
+        padding-left: 4px;
+        padding-right: 4px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: root.tone;
+            opacity: root.state == 2 && root.dim ? 0.25 : 1;
+            animate opacity { duration: 400ms; }
+        }
+        if root.label != "": Text {
+            text: root.label;
+            color: Theme.text-2;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+    // Solo hay temporizador mientras sincroniza: en reposo no se repinta nada.
+    Timer {
+        interval: 500ms;
+        running: root.state == 2;
+        triggered => {
+            root.dim = !root.dim;
+        }
+    }
+    ta := TouchArea { }
+    if ta.has-hover && root.detail != "": Rectangle {
+        y: parent.height + 4px;
+        x: 0;
+        width: tip.preferred-width + 16px;
+        height: tip.preferred-height + 10px;
+        border-radius: 4px;
+        background: Theme.dark ? #e3e3e3 : #3c4043;
+        tip := Text {
+            text: root.state == 2 ? "Sincronizando…\n" + root.detail : root.detail;
+            color: Theme.dark ? #1f1f1f : #ffffff;
+            font-size: 12px;
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "ALarviMail";
+    icon: @image-url("icon.png");
     // Sin barra del sistema: los botones de ventana van en la barra de búsqueda.
     no-frame: true;
     resize-border-width: root.is-maximized ? 0 : 6px;
@@ -275,6 +333,10 @@ export component AppWindow inherits Window {
     in property <bool> searching-server;
     in property <string> list-title;
     in property <string> status;
+    // 0 sin cuentas, 1 al día, 2 sincronizando, 3 con retraso, 4 con error.
+    in property <int> sync-state;
+    in property <string> sync-label;
+    in property <string> sync-detail;
     in property <string> error;
     in property <bool> has-accounts: true;
 
@@ -296,6 +358,7 @@ export component AppWindow inherits Window {
     in property <bool> r-starred;
     in property <bool> r-unread;
     in property <bool> r-has-html;
+    in property <string> r-web-label: "Ver en el navegador";
     in property <bool> r-in-inbox;
     in property <bool> r-in-trash;
     in property <[AttachItem]> r-attachments;
@@ -308,6 +371,7 @@ export component AppWindow inherits Window {
     in-out property <bool> list-open;
     in-out property <ListForm> list-form;
     in-out property <string> ai-style;
+    in property <int> send-delay: 15;
     in property <bool> ai-available;
     in-out property <bool> account-open;
     in-out property <AccountForm> form;
@@ -319,6 +383,10 @@ export component AppWindow inherits Window {
     callback select-account(string);
     callback select-nav(string);
     callback select-message(int);
+    callback row-clicked(int, bool, bool);
+    // Acción sobre la selección (o el mensaje abierto): archive, trash, junk, read, unread, clear.
+    callback bulk(string);
+    in property <int> checked-count;
     callback search-edited(string);
     callback search-submit(string);
     callback toggle-unread();
@@ -346,6 +414,7 @@ export component AppWindow inherits Window {
     callback list-save();
     callback list-remove();
     callback save-ai-style(string);
+    callback set-send-delay(int);
     callback edit-account(string);
     callback account-email-edited(string);
     callback account-save();
@@ -385,11 +454,15 @@ export component AppWindow inherits Window {
                 root.compose();
                 return accept;
             }
+            if (event.text == Key.Escape && root.checked-count > 0) {
+                root.bulk("clear");
+                return accept;
+            }
             if (event.text == "/") {
                 search-input.focus();
                 return accept;
             }
-            if (!root.reading) {
+            if (!root.reading && root.checked-count == 0) {
                 return reject;
             }
             if (event.text == "r") {
@@ -693,6 +766,12 @@ export component AppWindow inherits Window {
                             root.refresh();
                         }
                     }
+                    SyncDot {
+                        y: (parent.height - self.height) / 2;
+                        state: root.sync-state;
+                        label: root.sync-label;
+                        detail: root.sync-detail;
+                    }
                     Text {
                         text: root.status;
                         color: Theme.text-2;
@@ -764,13 +843,61 @@ export component AppWindow inherits Window {
                                 padding-left: 16px;
                                 padding-right: 12px;
                                 Text {
-                                    text: root.list-title;
+                                    text: root.checked-count > 0 ? (root.checked-count == 1 ? "1 seleccionado" : root.checked-count + " seleccionados") : root.list-title;
                                     color: Theme.text;
                                     font-size: 15px;
                                     font-weight: 600;
                                     vertical-alignment: center;
                                     overflow: elide;
                                     horizontal-stretch: 1;
+                                }
+                                if root.checked-count > 0 || root.reading: HorizontalLayout {
+                                    spacing: 0px;
+                                    IconButton {
+                                        y: 4px;
+                                        icon: Icons.archive;
+                                        icon-size: 18px;
+                                        tooltip: "Archivar";
+                                        clicked => {
+                                            root.bulk("archive");
+                                        }
+                                    }
+                                    IconButton {
+                                        y: 4px;
+                                        icon: Icons.delete;
+                                        icon-size: 18px;
+                                        tooltip: "Eliminar";
+                                        clicked => {
+                                            root.bulk("trash");
+                                        }
+                                    }
+                                    IconButton {
+                                        y: 4px;
+                                        icon: Icons.mark-read;
+                                        icon-size: 18px;
+                                        tooltip: "Marcar como leído";
+                                        clicked => {
+                                            root.bulk("read");
+                                        }
+                                    }
+                                    IconButton {
+                                        y: 4px;
+                                        icon: Icons.mail;
+                                        icon-size: 18px;
+                                        tooltip: "Marcar como no leído";
+                                        clicked => {
+                                            root.bulk("unread");
+                                        }
+                                    }
+                                    if root.checked-count > 0: IconButton {
+                                        y: 4px;
+                                        icon: Icons.close;
+                                        icon-size: 18px;
+                                        tooltip: "Quitar selección";
+                                        clicked => {
+                                            root.bulk("clear");
+                                        }
+                                    }
                                 }
                                 if root.searching-server: Text {
                                     text: "buscando…";
@@ -821,9 +948,9 @@ export component AppWindow inherits Window {
                                         m: m;
                                         selected: m.id == root.selected-id;
                                         show-tone: root.many-accounts && root.current-account == "";
-                                        clicked => {
+                                        clicked(shift, ctrl) => {
                                             keys.focus();
-                                            root.select-message(m.id);
+                                            root.row-clicked(m.id, shift, ctrl);
                                         }
                                         star => {
                                             root.toggle-star(m.id);
@@ -952,7 +1079,7 @@ export component AppWindow inherits Window {
                                 if root.r-has-html: IconButton {
                                     y: 6px;
                                     icon: Icons.open-new;
-                                    tooltip: "Ver en el navegador";
+                                    tooltip: root.r-web-label;
                                     clicked => {
                                         root.open-html();
                                     }
@@ -1197,6 +1324,22 @@ export component AppWindow inherits Window {
                 active: root.theme-mode == "dark";
                 clicked => {
                     root.set-theme("dark");
+                }
+            }
+        }
+        Text {
+            text: "Espera antes de enviar, para poder cancelar";
+            color: Theme.text-2;
+            font-size: 13px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            for secs in [0, 5, 10, 15, 30]: Chip {
+                text: secs == 0 ? "Sin espera" : secs + " s";
+                active: root.send-delay == secs;
+                clicked => {
+                    root.set-send-delay(secs);
                 }
             }
         }

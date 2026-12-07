@@ -43,6 +43,7 @@ component Divider inherits Rectangle {
 export component ComposeWindow inherits Window {
     in property <string> compose-title: "Mensaje nuevo";
     title: root.compose-title;
+    icon: @image-url("icon.png");
     preferred-width: 680px;
     preferred-height: 720px;
     min-width: 460px;
@@ -63,6 +64,8 @@ export component ComposeWindow inherits Window {
     in-out property <bool> c-show-signature: false;
     in property <[string]> c-attachments;
     in property <bool> c-sending;
+    // Segundos que faltan para enviar; 0 si no hay cuenta atrás.
+    in property <int> c-countdown;
     in property <string> c-error;
     in property <[string]> c-suggestions;
     in-out property <string> c-suggest-field;
@@ -77,8 +80,11 @@ export component ComposeWindow inherits Window {
     in-out property <string> ai-prompt;
     in property <bool> ai-busy;
     in property <bool> ai-can-undo;
+    // Hay ficheros arrastrándose sobre la ventana.
+    in property <bool> drop-hover;
 
     callback send();
+    callback cancel-send();
     callback discard();
     callback attach();
     callback remove-attachment(int);
@@ -391,13 +397,21 @@ export component ComposeWindow inherits Window {
             padding-left: 16px;
             spacing: 8px;
             alignment: start;
-            Pill {
+            if root.c-countdown <= 0: Pill {
                 text: root.c-sending ? "Enviando…" : "Enviar";
                 icon: Icons.send;
                 primary: true;
                 enabled: !root.c-sending;
                 clicked => {
                     root.send();
+                }
+            }
+            if root.c-countdown > 0: Pill {
+                text: "Cancelar envío (" + root.c-countdown + ")";
+                icon: Icons.close;
+                primary: true;
+                clicked => {
+                    root.cancel-send();
                 }
             }
             IconButton {
@@ -452,6 +466,18 @@ export component ComposeWindow inherits Window {
                     root.discard();
                 }
             }
+        }
+    }
+    if root.drop-hover: Rectangle {
+        background: Theme.accent.with-alpha(0.12);
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 8px;
+        Text {
+            text: "Suelta para adjuntar";
+            color: Theme.accent;
+            font-size: 18px;
+            font-weight: 600;
         }
     }
 }

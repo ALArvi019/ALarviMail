@@ -35,6 +35,8 @@ pub enum Cmd {
 pub enum Event {
     Status { account: String, text: String },
     Error { account: String, text: String },
+    /// Una carpeta ha terminado de sincronizar sin errores.
+    Synced { account: String },
     ListChanged,
     FoldersChanged,
     BodyReady { id: i64 },
@@ -442,6 +444,7 @@ impl Worker {
             .map_err(|e| e.to_string())?;
         self.emit(Event::ListChanged);
         self.status("");
+        self.emit(Event::Synced { account: acc.clone() });
         if !initial && !fresh.is_empty() && folder == "INBOX" && self.settings.notifications {
             if fresh.len() == 1 {
                 crate::util::notify(&fresh[0].0, &fresh[0].1);

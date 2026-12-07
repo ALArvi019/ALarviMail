@@ -101,11 +101,18 @@ pub struct Config {
     /// Idioma al que se traduce.
     #[serde(default = "default_translate_to")]
     pub translate_to: String,
+    /// Segundos de espera antes de enviar, para poder cancelar. 0 envía al momento.
+    #[serde(default = "default_send_delay")]
+    pub send_delay: u32,
     /// Listas de destinatarios para añadir de una vez al redactar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipient_lists: Vec<RecipientList>,
     #[serde(default)]
     pub accounts: Vec<Account>,
+}
+
+fn default_send_delay() -> u32 {
+    15
 }
 
 fn default_translate_to() -> String {
@@ -145,6 +152,7 @@ impl Default for Config {
             ai_style: String::new(),
             translate_to: default_translate_to(),
             recipient_lists: vec![],
+            send_delay: default_send_delay(),
             accounts: vec![],
         }
     }

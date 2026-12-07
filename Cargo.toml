@@ -7,7 +7,7 @@ description = "Cliente de correo nativo para Linux, ligero y con estilo Gmail"
 repository = "https://github.com/ALArvi019/ALarviMail"
 
 [dependencies]
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
 imap = { version = "3.0.0-alpha.15", default-features = false, features = ["native-tls"] }
 imap-proto = "0.16"
 native-tls = "0.2"
