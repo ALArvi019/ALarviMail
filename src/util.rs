@@ -79,14 +79,24 @@ fn reap(mut child: std::process::Child) {
     });
 }
 
-pub fn notify(title: &str, body: &str) {
-    let _ = Command::new("notify-send")
-        .args(["-a", "ALarviMail", "-i", "mail-unread", title, body])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(reap);
+/// Aviso con botones. Espera en un hilo corto a que se pulse uno y llama a
+/// `on_action` con su nombre. Si el escritorio no admite botones es un aviso normal.
+pub fn notify_actions(title: &str, body: &str, actions: &[(&str, &str)], on_action: impl FnOnce(String) + Send + 'static) {
+    let mut cmd = Command::new("notify-send");
+    cmd.args(["-a", "ALarviMail", "-i", "mail-unread"]);
+    for (name, label) in actions {
+        cmd.arg(format!("--action={name}={label}"));
+    }
+    cmd.args([title, body]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(child) = cmd.spawn() else { return };
+    let _ = std::thread::Builder::new().name("aviso".into()).stack_size(64 * 1024).spawn(move || {
+        if let Ok(out) = child.wait_with_output() {
+            let action = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !action.is_empty() {
+                on_action(action);
+            }
+        }
+    });
 }
 
 fn has(cmd: &str) -> bool {

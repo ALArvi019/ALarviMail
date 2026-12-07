@@ -42,6 +42,8 @@ pub enum Event {
     Error { account: String, text: String },
     /// Una carpeta ha terminado de sincronizar sin errores.
     Synced { account: String },
+    /// Botón pulsado en un aviso de correo nuevo (`id` -1: varios correos).
+    NotificationAction { id: i64, action: String },
     ListChanged,
     FoldersChanged,
     BodyReady { id: i64 },
@@ -438,7 +440,7 @@ impl Worker {
     }
 
     /// Trae cabeceras y las guarda. Devuelve los UID nuevos no leídos.
-    fn fetch_headers(&mut self, folder: &str, set: &str, by_uid: bool) -> Result<Vec<(String, String)>, String> {
+    fn fetch_headers(&mut self, folder: &str, set: &str, by_uid: bool) -> Result<Vec<(String, String, u32)>, String> {
         let acc = self.acc.id.clone();
         let s = self.connect()?;
         let fetches = if by_uid {
@@ -463,7 +465,7 @@ impl Worker {
             store::insert_header(&tx, &acc, folder, &h).map_err(|e| e.to_string())?;
             if !existed && !seen {
                 let from = if h.from_name.is_empty() { h.from_addr.clone() } else { h.from_name.clone() };
-                fresh.push((from, h.subject.clone()));
+                fresh.push((from, h.subject.clone(), uid));
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
@@ -530,11 +532,24 @@ impl Worker {
         self.status("");
         self.emit(Event::Synced { account: acc.clone() });
         if !initial && !fresh.is_empty() && folder == "INBOX" && self.settings.notifications {
+            // El aviso espera en su propio hilo a que se pulse uno de sus botones.
+            let sink = self.sink.clone();
             if fresh.len() == 1 {
-                crate::util::notify(&fresh[0].0, &fresh[0].1);
+                let id = store::find_id(&self.db, &acc, folder, fresh[0].2);
+                let actions: &[(&str, &str)] = &[("abrir", "Abrir"), ("leido", "Marcar como leído"), ("archivar", "Archivar")];
+                crate::util::notify_actions(&fresh[0].0, &fresh[0].1, actions, move |action| {
+                    if let Some(id) = id {
+                        sink(Event::NotificationAction { id, action });
+                    }
+                });
             } else {
-                let body = fresh.iter().take(4).map(|(f, s)| format!("{f}: {s}")).collect::<Vec<_>>().join("\n");
-                crate::util::notify(&format!("{} correos nuevos en {}", fresh.len(), self.acc.email), &body);
+                let body = fresh.iter().take(4).map(|(f, s, _)| format!("{f}: {s}")).collect::<Vec<_>>().join("\n");
+                crate::util::notify_actions(
+                    &format!("{} correos nuevos en {}", fresh.len(), self.acc.email),
+                    &body,
+                    &[("abrir", "Abrir ALarviMail")],
+                    move |action| sink(Event::NotificationAction { id: -1, action }),
+                );
             }
         }
         Ok(())

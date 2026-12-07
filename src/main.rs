@@ -1624,6 +1624,27 @@ impl State {
                 self.statuses.insert(account, text);
                 self.update_status();
             }
+            Event::NotificationAction { id, action } => {
+                let ui = self.ui();
+                match action.as_str() {
+                    "leido" => {
+                        if let Some(full) = store::get_full(&self.db, id) {
+                            let _ = store::set_flag_by_msgid(&self.db, &full.row.account, &full.message_id, "seen", true);
+                            let _ = store::set_flags(&self.db, &full.row.account, &full.row.folder, full.row.uid, true, full.row.flagged);
+                            self.send_to(&full.row.account, Cmd::SetSeen { id, on: true });
+                            self.refresh_all();
+                        }
+                    }
+                    "archivar" => self.move_ids(&[id], "archive"),
+                    _ => {
+                        ui.window().set_minimized(false);
+                        let _ = ui.show();
+                        if id >= 0 {
+                            self.show_message(id);
+                        }
+                    }
+                }
+            }
             Event::Synced { account } => {
                 self.synced.insert(account.clone(), chrono::Utc::now().timestamp());
                 self.failed.insert(account, false);
