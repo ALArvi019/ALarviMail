@@ -624,3 +624,9 @@ msgstr "Copy the email text"
 
 msgid "Quitar destacado"
 msgstr "Remove star"
+
+msgid "Copiar"
+msgstr "Copy"
+
+msgid "Copiar todo el texto"
+msgstr "Copy all the text"

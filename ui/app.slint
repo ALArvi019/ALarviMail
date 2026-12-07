@@ -29,6 +29,14 @@ export struct PluginAction {
     tone: string,
 }
 
+// Trozo de texto seleccionado en el correo con diseño.
+export struct SelRect {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+}
+
 export struct ThreadItem {
     id: int,
     initial: string,
@@ -518,6 +526,12 @@ export component AppWindow inherits Window {
     callback body-resized(length);
     callback html-click(length, length);
     pure callback html-link-at(length, length) -> bool;
+    // Selección de texto en el correo con diseño.
+    in property <[SelRect]> r-sel-rects;
+    in property <string> r-sel-text;
+    callback html-select(length, length, length, length);
+    callback html-sel-clear();
+    callback dismiss-error();
     // Citas y firmas plegadas, con un botón para desplegarlas.
     in property <bool> r-has-quotes;
     in property <bool> r-quotes-open;
@@ -688,6 +702,21 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 return reject;
+            }
+            // Ctrl+C con un correo abierto: lo seleccionado, o el texto entero.
+            if (event.modifiers.control && (event.text == "c" || event.text == "C") && root.reading) {
+                if (root.r-sel-text != "") {
+                    clip-sel.select-all();
+                    clip-sel.copy();
+                    root.copied();
+                    return accept;
+                }
+                if (root.r-plain != "") {
+                    clip.select-all();
+                    clip.copy();
+                    root.copied();
+                    return accept;
+                }
             }
             if (event.modifiers.control || event.modifiers.alt) {
                 return reject;
@@ -1178,12 +1207,32 @@ export component AppWindow inherits Window {
                     background: Theme.danger.with-alpha(0.15);
                     Text {
                         x: 14px;
-                        width: parent.width - 28px;
+                        width: parent.width - 52px;
                         text: root.error;
                         color: Theme.danger;
                         overflow: elide;
                         vertical-alignment: center;
                         height: parent.height;
+                    }
+                    // Cerrar el aviso una vez leído.
+                    Rectangle {
+                        x: parent.width - 32px;
+                        y: 5px;
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: err-x.has-hover ? Theme.danger.with-alpha(0.2) : transparent;
+                        Text {
+                            text: "×";
+                            color: Theme.danger;
+                            font-size: 18px;
+                        }
+                        err-x := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.dismiss-error();
+                            }
+                        }
                     }
                 }
 
@@ -1620,18 +1669,26 @@ export component AppWindow inherits Window {
                                                     horizontal-stretch: 1;
                                                     selection-background-color: Theme.accent.with-alpha(0.35);
                                                 }
-                                                Text {
+                                                // Fecha y destinatarios: se pueden seleccionar y copiar.
+                                                TextInput {
                                                     text: root.r-date;
+                                                    read-only: true;
+                                                    single-line: true;
+                                                    horizontal-stretch: 0;
                                                     color: Theme.text-2;
                                                     font-size: 12px;
                                                     vertical-alignment: center;
+                                                    selection-background-color: Theme.accent.with-alpha(0.35);
                                                 }
                                             }
-                                            Text {
+                                            TextInput {
                                                 text: @tr("para ") + root.r-to + (root.r-cc != "" ? @tr(", cc ") + root.r-cc : "");
+                                                read-only: true;
+                                                single-line: false;
                                                 color: Theme.text-2;
                                                 font-size: 12px;
                                                 wrap: word-wrap;
+                                                selection-background-color: Theme.accent.with-alpha(0.35);
                                             }
                                         }
                                     }
@@ -1756,10 +1813,60 @@ export component AppWindow inherits Window {
                                                 height: root.r-html-h;
                                                 source: root.r-html-img;
                                             }
-                                            TouchArea {
-                                                mouse-cursor: root.html-link-at(self.mouse-x, self.mouse-y) ? MouseCursor.pointer : MouseCursor.default;
-                                                clicked => {
-                                                    root.html-click(self.mouse-x, self.mouse-y);
+                                            // Texto seleccionado con el ratón.
+                                            for r in root.r-sel-rects: Rectangle {
+                                                x: r.x;
+                                                y: r.y;
+                                                width: r.w;
+                                                height: r.h;
+                                                background: Theme.accent.with-alpha(0.35);
+                                            }
+                                            ContextMenuArea {
+                                                Menu {
+                                                    MenuItem {
+                                                        title: @tr("Copiar");
+                                                        enabled: root.r-sel-text != "";
+                                                        activated => {
+                                                            clip-sel.select-all();
+                                                            clip-sel.copy();
+                                                            root.copied();
+                                                        }
+                                                    }
+                                                    MenuItem {
+                                                        title: @tr("Copiar todo el texto");
+                                                        activated => {
+                                                            clip.select-all();
+                                                            clip.copy();
+                                                            root.copied();
+                                                        }
+                                                    }
+                                                }
+                                                // Arrastrar selecciona texto; un clic sin arrastrar sigue un enlace.
+                                                html-ta := TouchArea {
+                                                    property <bool> dragging: false;
+                                                    mouse-cursor: root.html-link-at(self.mouse-x, self.mouse-y) ? MouseCursor.pointer : MouseCursor.text;
+                                                    pointer-event(e) => {
+                                                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                                            self.dragging = false;
+                                                            keys.focus();
+                                                            root.html-sel-clear();
+                                                        }
+                                                    }
+                                                    moved => {
+                                                        if self.pressed {
+                                                            if !self.dragging && (abs(self.mouse-x - self.pressed-x) > 4px || abs(self.mouse-y - self.pressed-y) > 4px) {
+                                                                self.dragging = true;
+                                                            }
+                                                            if self.dragging {
+                                                                root.html-select(self.pressed-x, self.pressed-y, self.mouse-x, self.mouse-y);
+                                                            }
+                                                        }
+                                                    }
+                                                    clicked => {
+                                                        if !self.dragging {
+                                                            root.html-click(self.mouse-x, self.mouse-y);
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -2797,12 +2904,18 @@ export component AppWindow inherits Window {
             }
         }
     }
-    // Para copiar el texto del mensaje entero al portapapeles.
+    // Para copiar al portapapeles el texto del mensaje entero o lo seleccionado.
     clip := TextInput {
         visible: false;
         width: 0;
         height: 0;
         text: root.r-plain;
+    }
+    clip-sel := TextInput {
+        visible: false;
+        width: 0;
+        height: 0;
+        text: root.r-sel-text;
     }
     if root.toast != "": Rectangle {
         y: root.height - 64px;

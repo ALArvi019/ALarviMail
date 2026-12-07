@@ -97,6 +97,10 @@ component AddrLine inherits HorizontalLayout {
     callback commit();
     callback remove(int);
     callback edit(int);
+    // Sugerencias de este campo: cuántas hay, la marcada y elegir una.
+    in property <int> sugg-count;
+    in-out property <int> sugg-index;
+    callback pick(int);
     public function focus-input() {
         inp.focus();
     }
@@ -141,7 +145,12 @@ component AddrLine inherits HorizontalLayout {
                 root.edited(self.text);
             }
             accepted => {
-                root.commit();
+                // Intro añade la sugerencia marcada, o lo escrito si no hay ninguna.
+                if root.sugg-count > 0 && root.sugg-index >= 0 {
+                    root.pick(root.sugg-index);
+                } else {
+                    root.commit();
+                }
             }
             changed has-focus => {
                 if !self.has-focus && self.text != "" {
@@ -152,6 +161,15 @@ component AddrLine inherits HorizontalLayout {
                 // Borrar con el campo vacío quita la última persona.
                 if event.text == Key.Backspace && self.text == "" && root.chips.length > 0 {
                     root.remove(root.chips.length - 1);
+                    return accept;
+                }
+                // Flechas arriba y abajo para moverse por las sugerencias.
+                if event.text == Key.DownArrow && root.sugg-count > 0 {
+                    root.sugg-index = Math.min(root.sugg-count - 1, root.sugg-index + 1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow && root.sugg-count > 0 {
+                    root.sugg-index = Math.max(0, root.sugg-index - 1);
                     return accept;
                 }
                 return reject;
@@ -208,6 +226,8 @@ export component ComposeWindow inherits Window {
     in property <int> c-countdown;
     in property <string> c-error;
     in property <[string]> c-suggestions;
+    // Sugerencia marcada con las flechas.
+    in-out property <int> c-sugg-index: 0;
     in-out property <string> c-suggest-field;
 
     // Listas de destinatarios configuradas
@@ -313,6 +333,11 @@ export component ComposeWindow inherits Window {
                 edit(i) => {
                     root.edit-recipient("to", i);
                 }
+                sugg-count: root.c-suggest-field == "to" ? root.c-suggestions.length : 0;
+                sugg-index <=> root.c-sugg-index;
+                pick(i) => {
+                    root.pick-suggestion(root.c-suggestions[i]);
+                }
                 if root.groups.length > 0: Text {
                     text: @tr("Listas");
                     color: root.show-groups ? Theme.accent : Theme.text-2;
@@ -402,6 +427,11 @@ export component ComposeWindow inherits Window {
                     edit(i) => {
                         root.edit-recipient("cc", i);
                     }
+                    sugg-count: root.c-suggest-field == "cc" ? root.c-suggestions.length : 0;
+                    sugg-index <=> root.c-sugg-index;
+                    pick(i) => {
+                        root.pick-suggestion(root.c-suggestions[i]);
+                    }
                 }
                 Divider { }
                 AddrLine {
@@ -420,6 +450,11 @@ export component ComposeWindow inherits Window {
                     edit(i) => {
                         root.edit-recipient("bcc", i);
                     }
+                    sugg-count: root.c-suggest-field == "bcc" ? root.c-suggestions.length : 0;
+                    sugg-index <=> root.c-sugg-index;
+                    pick(i) => {
+                        root.pick-suggestion(root.c-suggestions[i]);
+                    }
                 }
                 Divider { }
             }
@@ -427,10 +462,10 @@ export component ComposeWindow inherits Window {
                 padding-top: 4px;
                 padding-bottom: 4px;
                 spacing: 2px;
-                for s in root.c-suggestions: Rectangle {
+                for s[si] in root.c-suggestions: Rectangle {
                     height: 28px;
                     border-radius: 6px;
-                    background: s-ta.has-hover ? Theme.hover : Theme.chip;
+                    background: si == root.c-sugg-index ? Theme.nav-selected : s-ta.has-hover ? Theme.hover : Theme.chip;
                     Text {
                         x: 10px;
                         width: parent.width - 20px;

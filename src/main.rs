@@ -480,11 +480,18 @@ impl State {
         self.html_key = Some(key);
         self.html_gen += 1;
         let view = self.html_view.get_or_insert_with(|| {
-            htmlview::HtmlView::new(|r| {
-                let _ = slint::invoke_from_event_loop(move || {
-                    with(|s| s.html_done(r));
-                });
-            })
+            htmlview::HtmlView::new(
+                |r| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|s| s.html_done(r));
+                    });
+                },
+                |sel| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|s| s.html_selected(sel));
+                    });
+                },
+            )
         });
         view.render(id, self.html_gen, src, self.body_width, scale, self.html_imgs.clone(), dark, !self.html_quotes);
     }
@@ -492,6 +499,24 @@ impl State {
     /// El enlace bajo `(x, y)` del correo pintado, en coordenadas de la interfaz.
     fn html_link(&self, x: f32, y: f32) -> Option<&str> {
         htmlview::link_at(&self.html_links, x * self.html_ratio, y * self.html_ratio)
+    }
+
+    /// Texto seleccionado en el correo con diseño: se marca y queda para copiarlo.
+    fn html_selected(&mut self, sel: htmlview::Selected) {
+        if self.html_src.as_ref().map(|x| x.0) != Some(sel.id) {
+            return;
+        }
+        let k = self.html_ratio.max(0.01);
+        let rects: Vec<SelRect> = sel.rects.iter().map(|&(x, y, w, h)| SelRect { x: x / k, y: y / k, w: w / k, h: h / k }).collect();
+        let ui = self.ui();
+        ui.set_r_sel_rects(ModelRc::new(VecModel::from(rects)));
+        ui.set_r_sel_text(sel.text.into());
+    }
+
+    fn clear_selection(&self) {
+        let ui = self.ui();
+        ui.set_r_sel_rects(ModelRc::default());
+        ui.set_r_sel_text(SharedString::new());
     }
 
     fn open_html_link(&mut self, url: String) {
@@ -521,6 +546,7 @@ impl State {
         ui.set_r_html_cut(r.truncated);
         ui.set_r_html_pending(false);
         ui.set_r_html_on(true);
+        self.clear_selection();
         // Con el correo pintado el contenido crece: se vuelve a bajar hasta
         // el mensaje cuando la interfaz ya lo ha colocado.
         if self.html_painted != Some(r.id) {
@@ -1748,6 +1774,7 @@ impl State {
                     vec![]
                 };
                 cw.set_c_suggest_field(field);
+                cw.set_c_sugg_index(0);
                 cw.set_c_suggestions(ModelRc::new(VecModel::from(sugg)));
             });
         });
@@ -3292,6 +3319,20 @@ fn main() -> Result<(), slint::PlatformError> {
                 s.open_html_link(url);
             }
         });
+    });
+    ui.on_html_select(|x0, y0, x1, y1| {
+        with(|s| {
+            if let (Some(v), Some((id, _))) = (&s.html_view, &s.html_src) {
+                let k = s.html_ratio;
+                v.select(*id, x0 * k, y0 * k, x1 * k, y1 * k);
+            }
+        });
+    });
+    ui.on_html_sel_clear(|| {
+        with(|s| s.clear_selection());
+    });
+    ui.on_dismiss_error(|| {
+        with(|s| s.ui().set_error(SharedString::new()));
     });
     ui.on_html_link_at(|x, y| with(|s| s.html_link(x, y).is_some()).unwrap_or(false));
     ui.on_toggle_html(|| {

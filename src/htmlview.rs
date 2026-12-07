@@ -19,7 +19,7 @@ const MAX_LINKS: usize = 400;
 /// antes de cortarlo: más, y se encogería demasiado para leerse.
 const MAX_SHRINK: f32 = 2.0;
 /// Imágenes de hasta este tamaño cuentan como iconos en el modo oscuro.
-const ICON_MAX: f32 = 64.0;
+const ICON_MAX: u32 = 96;
 
 /// Zona de un enlace en el correo pintado, en píxeles lógicos.
 pub struct Link {
@@ -64,6 +64,19 @@ pub fn link_at(links: &[Link], x: f32, y: f32) -> Option<&str> {
     links.iter().find(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.h).map(|l| l.url.as_str())
 }
 
+/// Texto seleccionado con el ratón y sus rectángulos, en píxeles lógicos.
+pub struct Selected {
+    pub id: i64,
+    pub text: String,
+    pub rects: Vec<(f32, f32, f32, f32)>,
+}
+
+enum Msg {
+    Render(Req),
+    /// Selección de `(x0, y0)` a `(x1, y1)`, en coordenadas del correo maquetado.
+    Select { id: i64, x0: f32, y0: f32, x1: f32, y1: f32 },
+}
+
 struct Req {
     id: i64,
     gen: u64,
@@ -76,15 +89,20 @@ struct Req {
 }
 
 pub struct HtmlView {
-    tx: Sender<Req>,
+    tx: Sender<Msg>,
 }
 
 impl HtmlView {
-    /// `done` recibe cada correo pintado.
-    pub fn new(done: impl Fn(Rendered) + Send + 'static) -> Self {
+    /// `done` recibe cada correo pintado y `selected` cada selección de texto.
+    pub fn new(done: impl Fn(Rendered) + Send + 'static, selected: impl Fn(Selected) + Send + 'static) -> Self {
         let (tx, rx) = channel();
-        let _ = std::thread::Builder::new().name("html".into()).spawn(move || run(rx, done));
+        let _ = std::thread::Builder::new().name("html".into()).spawn(move || run(rx, done, selected));
         HtmlView { tx }
+    }
+
+    /// Selecciona el texto entre dos puntos del correo ya pintado.
+    pub fn select(&self, id: i64, x0: f32, y0: f32, x1: f32, y1: f32) {
+        let _ = self.tx.send(Msg::Select { id, x0, y0, x1, y1 });
     }
 
     /// `dark`: pasar el correo a fondo oscuro, con los colores adaptados.
@@ -101,7 +119,7 @@ impl HtmlView {
         dark: bool,
         collapse: bool,
     ) {
-        let _ = self.tx.send(Req { id, gen, html, width, scale, images, dark, collapse });
+        let _ = self.tx.send(Msg::Render(Req { id, gen, html, width, scale, images, dark, collapse }));
     }
 }
 
@@ -110,25 +128,54 @@ impl HtmlView {
 struct Prepared {
     id: i64,
     html: String,
+    /// El mismo HTML con los colores pasados a oscuro, si se ha pedido.
+    dark: Option<String>,
     urls: Vec<String>,
-    imgs: usize,
 }
 
-fn run(rx: Receiver<Req>, done: impl Fn(Rendered)) {
+/// Lo último pintado: con qué variante y a qué ancho, para la selección.
+struct Painted {
+    id: i64,
+    dark: bool,
+    collapse: bool,
+    width: f32,
+}
+
+fn run(rx: Receiver<Msg>, done: impl Fn(Rendered), selected: impl Fn(Selected)) {
     let mut container: Option<PixbufContainer> = None;
     let mut had_images = false;
     let mut prepared: Option<Prepared> = None;
-    while let Ok(mut req) = rx.recv() {
-        // Al redimensionar llegan muchas peticiones seguidas: vale la última.
-        while let Ok(next) = rx.try_recv() {
-            req = next;
+    let mut painted: Option<Painted> = None;
+    while let Ok(first) = rx.recv() {
+        // Al redimensionar o arrastrar llegan muchas peticiones seguidas:
+        // vale la última de cada tipo.
+        let mut render = None;
+        let mut select = None;
+        for msg in std::iter::once(first).chain(rx.try_iter()) {
+            match msg {
+                Msg::Render(r) => render = Some(r),
+                s @ Msg::Select { .. } => select = Some(s),
+            }
         }
+        if let (Some(Msg::Select { id, x0, y0, x1, y1 }), Some(c), Some(p), Some(pt)) =
+            (&select, container.as_mut(), prepared.as_ref(), painted.as_ref())
+        {
+            if render.is_none() && pt.id == *id && p.id == *id {
+                let html = if pt.dark { p.dark.as_deref().unwrap_or(&p.html) } else { &p.html };
+                selected(select_text(c, html, pt, *id, (*x0, *y0), (*x1, *y1)));
+            }
+        }
+        let Some(req) = render else { continue };
         let same = prepared.as_ref().is_some_and(|p| p.id == req.id);
         if !same {
             let clean = litehtml::email::prepare_email_html(req.html.as_bytes(), None, None).html;
-            let (html, urls) = mark_links(&clean);
-            let (html, imgs) = mark_images(&html);
-            prepared = Some(Prepared { id: req.id, html, urls, imgs });
+            let (html, urls) = mark_links(&break_long_words(&clean));
+            prepared = Some(Prepared { id: req.id, html, dark: None, urls });
+        }
+        if req.dark {
+            if let Some(p) = prepared.as_mut().filter(|p| p.dark.is_none()) {
+                p.dark = Some(dark_html(&p.html));
+            }
         }
         // Las imágenes se quedan en el contenedor: se empieza otro si el
         // correo anterior las tenía, para no ir acumulándolas.
@@ -139,14 +186,35 @@ fn run(rx: Receiver<Req>, done: impl Fn(Rendered)) {
         let c = container.get_or_insert_with(|| PixbufContainer::new_with_scale(1, 1, req.scale));
         had_images |= !req.images.is_empty();
         for (url, bytes) in &req.images {
-            c.load_image_data(url, bytes);
+            // En oscuro, los iconos con transparencia (flechas, glifos negros)
+            // se invierten para no desaparecer sobre el fondo. Las fotos no.
+            match req.dark.then(|| dark_icon(bytes)).flatten() {
+                Some(png) => c.load_image_data(url, &png),
+                None => c.load_image_data(url, bytes),
+            }
         }
         if let Some(p) = &prepared {
             if let Some(r) = paint(c, &req, p) {
+                painted = Some(Painted { id: req.id, dark: req.dark, collapse: req.collapse, width: r.width });
                 done(r);
             }
         }
     }
+}
+
+/// El texto entre dos puntos del correo, con la misma maquetación que lo pintado.
+fn select_text(c: &mut PixbufContainer, html: &str, pt: &Painted, id: i64, a: (f32, f32), b: (f32, f32)) -> Selected {
+    let measure = c.text_measure_fn();
+    let mut out = Selected { id, text: String::new(), rects: Vec::new() };
+    if let Ok(mut doc) = litehtml::Document::from_html(html, c, None, pt.collapse.then_some(QUOTE_CSS)) {
+        let _ = doc.render(pt.width);
+        let mut sel = litehtml::selection::Selection::new();
+        sel.start_at(&doc, &measure, a.0, a.1, a.0, a.1);
+        sel.extend_to(&doc, &measure, b.0, b.1, b.0, b.1);
+        out.text = sel.selected_text().unwrap_or_default();
+        out.rects = sel.rectangles().iter().map(|r| (r.x, r.y, r.width, r.height)).collect();
+    }
+    out
 }
 
 /// Pone `id="alarvi-lkN"` en cada `<a href>` para encontrarlo después de
@@ -184,35 +252,68 @@ fn mark_links(html: &str) -> (String, Vec<String>) {
     (out, urls)
 }
 
-/// Pone `id="alarvi-imN"` en cada `<img>`, para no tocar sus colores en el
-/// modo oscuro. Devuelve cuántas ha marcado.
-fn mark_images(html: &str) -> (String, usize) {
+/// Mete `<wbr>` en las palabras muy largas sin espacios (direcciones web,
+/// identificadores): litehtml no sabe partirlas, el correo se maqueta más
+/// ancho de lo que es y se descuadra. Nunca dentro de etiquetas, estilos,
+/// scripts ni entidades.
+fn break_long_words(html: &str) -> String {
+    const SOFT: usize = 24;
+    const HARD: usize = 40;
     let lower = html.to_ascii_lowercase();
-    let mut out = String::with_capacity(html.len() + 128);
-    let mut n = 0;
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len() + 256);
+    let mut run = 0usize;
+    let mut i = 0;
     let mut last = 0;
-    let mut from = 0;
-    while let Some(i) = lower[from..].find("<img").map(|i| i + from) {
-        from = i + 4;
-        if !lower[from..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') || n >= MAX_LINKS {
-            continue;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => {
+                // Saltar la etiqueta entera, y el contenido de style y script.
+                let end = lower[i..].find('>').map(|e| i + e + 1).unwrap_or(bytes.len());
+                let tag = &lower[i..end];
+                let skip_to = ["style", "script"].iter().find_map(|t| {
+                    tag.starts_with(&format!("<{t}")).then(|| lower[end..].find(&format!("</{t}")).map(|e| end + e).unwrap_or(bytes.len()))
+                });
+                i = skip_to.unwrap_or(end);
+                run = 0;
+            }
+            b'&' => {
+                // Una entidad cuenta como un carácter y no se parte.
+                let end = html[i..].find(';').filter(|e| *e <= 10).map(|e| i + e + 1).unwrap_or(i + 1);
+                i = end;
+                run += 1;
+            }
+            c if c.is_ascii_whitespace() => {
+                i += 1;
+                run = 0;
+            }
+            c => {
+                let len = html[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                i += len;
+                run += 1;
+                if (run >= SOFT && matches!(c, b'/' | b'.' | b'-' | b':' | b'_' | b'?' | b'&' | b'=' | b',')) || run >= HARD {
+                    out.push_str(&html[last..i]);
+                    out.push_str("<wbr>");
+                    last = i;
+                    run = 0;
+                }
+            }
         }
-        out.push_str(&html[last..i + 4]);
-        out.push_str(&format!(" id=\"alarvi-im{n}\""));
-        last = i + 4;
-        n += 1;
     }
     out.push_str(&html[last..]);
-    (out, n)
+    out
 }
 
-/// Modo oscuro de un píxel: se invierte su luminosidad (HSL) y se conservan
-/// el tono y la saturación. El blanco queda en el gris de fondo de la app,
-/// el negro en texto claro, y los colores vivos cambian poco.
-fn darken_pixel(px: &mut [u8]) {
+/// Un color pasado a oscuro: se invierte su luminosidad (HSL) y se conservan
+/// el tono y la saturación. El blanco queda en el gris de fondo de la app y
+/// el negro en texto claro. Con `text`, los colores vivos oscuros (enlaces,
+/// texto de color) se aclaran del todo para leerse sobre el fondo. Sin él,
+/// para fondos y bordes, los colores vivos claros (un botón amarillo) se
+/// oscurecen, porque el texto que llevan encima pasa a claro.
+fn dark_rgb(rgb: [u8; 3], text: bool) -> [u8; 3] {
     const LOW: f32 = 0.122; // #1f1f1f
     const HIGH: f32 = 0.92;
-    let [r, g, b] = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0];
+    let [r, g, b] = rgb.map(|v| v as f32 / 255.0);
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let l = (max + min) / 2.0;
@@ -220,30 +321,187 @@ fn darken_pixel(px: &mut [u8]) {
     let d = max - min;
     if d < 1e-3 {
         let v = (l2 * 255.0).round() as u8;
-        px.copy_from_slice(&[v, v, v]);
-        return;
+        return [v, v, v];
     }
-    // Colores vivos: los oscuros (enlaces, texto de color) se aclaran para
-    // leerse sobre el fondo oscuro, y los claros (botones amarillos, avisos)
-    // se oscurecen, porque el texto que llevan encima pasa a claro.
-    let l2 = match (d > 0.25, l < 0.5) {
-        (true, true) => l2.max(0.74),
-        (true, false) => l2.min(0.28),
+    let l2 = match (d > 0.25, text, l < 0.5) {
+        (true, true, true) => l2.max(0.74),
+        (true, false, false) => l2.min(0.28),
         _ => l2,
     };
     // Misma saturación con la luminosidad nueva.
     let sat = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-3);
     let c2 = (1.0 - (2.0 * l2 - 1.0).abs()) * sat.min(1.0);
     let m2 = l2 - c2 / 2.0;
-    for (i, v) in [r, g, b].into_iter().enumerate() {
-        px[i] = ((m2 + c2 * (v - min) / d).clamp(0.0, 1.0) * 255.0).round() as u8;
+    [r, g, b].map(|v| ((m2 + c2 * (v - min) / d).clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// Colores con nombre que se reconocen en los correos.
+const NAMED: &[(&str, [u8; 3])] = &[
+    ("white", [255, 255, 255]),
+    ("black", [0, 0, 0]),
+    ("red", [255, 0, 0]),
+    ("blue", [0, 0, 255]),
+    ("navy", [0, 0, 128]),
+    ("green", [0, 128, 0]),
+    ("gray", [128, 128, 128]),
+    ("grey", [128, 128, 128]),
+    ("silver", [192, 192, 192]),
+    ("yellow", [255, 255, 0]),
+    ("orange", [255, 165, 0]),
+    ("purple", [128, 0, 128]),
+    ("maroon", [128, 0, 0]),
+    ("teal", [0, 128, 128]),
+    ("whitesmoke", [245, 245, 245]),
+    ("lightgray", [211, 211, 211]),
+    ("lightgrey", [211, 211, 211]),
+    ("darkgray", [169, 169, 169]),
+    ("gainsboro", [220, 220, 220]),
+];
+
+/// Propiedades CSS y atributos HTML que llevan color, y si es de texto.
+fn color_role(name: &str) -> Option<bool> {
+    let n = name.trim().to_ascii_lowercase();
+    match n.as_str() {
+        "color" | "text" | "link" | "vlink" | "alink" => Some(true),
+        "bgcolor" | "background" | "background-color" | "outline" | "outline-color" => Some(false),
+        _ if n.starts_with("border") => Some(false),
+        _ => None,
     }
 }
 
+/// Lee un color al principio de `s`: `#rgb`, `#rrggbb`, `rgb(...)`,
+/// `rgba(...)` o un nombre conocido. Devuelve el color y lo que ocupa.
+fn parse_color(s: &str) -> Option<([u8; 3], usize)> {
+    let lower = s.get(..s.len().min(40))?.to_ascii_lowercase();
+    if let Some(hex) = lower.strip_prefix('#') {
+        let n = hex.chars().take_while(|c| c.is_ascii_hexdigit()).count();
+        let v = |i: usize, len: usize| u8::from_str_radix(&hex[i..i + len], 16).ok();
+        return match n {
+            3 | 4 => Some(([v(0, 1)? * 17, v(1, 1)? * 17, v(2, 1)? * 17], n + 1)),
+            6 | 8 => Some(([v(0, 2)?, v(2, 2)?, v(4, 2)?], n + 1)),
+            _ => None,
+        };
+    }
+    if lower.starts_with("rgb") {
+        let open = lower.find('(')?;
+        let close = lower.find(')')?;
+        let nums: Vec<u8> = lower[open + 1..close]
+            .split([',', ' ', '/'])
+            .filter(|p| !p.is_empty())
+            .take(3)
+            .filter_map(|p| p.trim_end_matches('%').parse::<f32>().ok().map(|v| v.clamp(0.0, 255.0) as u8))
+            .collect();
+        return (nums.len() == 3).then(|| ([nums[0], nums[1], nums[2]], close + 1));
+    }
+    NAMED.iter().find_map(|(name, rgb)| {
+        let rest = lower.strip_prefix(name)?;
+        (!rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-')).then_some((*rgb, name.len()))
+    })
+}
+
+/// El correo con sus colores pasados a oscuro, como hace Gmail: se cambian
+/// los colores del HTML y del CSS antes de maquetar, así las imágenes no se
+/// tocan. Delante va un estilo con el fondo y el texto por defecto.
+fn dark_html(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len() + 200);
+    out.push_str("<style>html, body { background: #1f1f1f; color: #e3e3e3; } a { color: #8ab4f8; }</style>");
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    let mut last = 0;
+    // Dentro de una etiqueta o de un bloque de estilo, que es donde hay colores.
+    let mut in_tag = false;
+    let mut in_style = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if !in_tag && !in_style {
+            if c == b'<' {
+                in_tag = true;
+            }
+            i += 1;
+            continue;
+        }
+        if in_tag && c == b'>' {
+            in_tag = false;
+            in_style = lower[..i].rfind('<').is_some_and(|t| lower[t..].starts_with("<style"));
+            i += 1;
+            continue;
+        }
+        if in_style && c == b'<' && lower[i..].starts_with("</style") {
+            in_style = false;
+            in_tag = true;
+            i += 1;
+            continue;
+        }
+        // Un valor de color empieza tras `:`, `=`, un espacio o unas comillas.
+        let starts = matches!(c, b'#' | b'r' | b'R') || c.is_ascii_alphabetic();
+        let prev = if i > 0 { bytes[i - 1] } else { b' ' };
+        if starts && matches!(prev, b':' | b'=' | b' ' | b'"' | b'\'' | b'\t' | b'\n' | b',') {
+            if let Some((rgb, len)) = parse_color(&html[i..]) {
+                // La propiedad o el atributo: el nombre antes del último `:` o `=`.
+                let from = i.saturating_sub(80);
+                let back = &lower[from..i];
+                let role = back.rfind([':', '=']).and_then(|k| {
+                    let name_end = from + k;
+                    let name: String = lower[..name_end]
+                        .chars()
+                        .rev()
+                        .skip_while(|c| c.is_whitespace())
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    // Que no haya otro valor de por medio, como en «color: red; x: blue».
+                    let between = &lower[name_end + 1..i];
+                    (!between.contains([';', '{', '}'])).then(|| color_role(&name)).flatten()
+                });
+                if let Some(text) = role {
+                    let [r, g, b] = dark_rgb(rgb, text);
+                    out.push_str(&html[last..i]);
+                    out.push_str(&format!("#{r:02x}{g:02x}{b:02x}"));
+                    i += len;
+                    last = i;
+                    continue;
+                }
+            }
+        }
+        i += html[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+    }
+    out.push_str(&html[last..]);
+    out
+}
+
+/// Un icono con transparencia (como mucho de 96 px) con sus colores
+/// invertidos en PNG, para que un glifo negro se vea sobre el fondo oscuro.
+/// Las imágenes opacas o grandes se dejan como están.
+fn dark_icon(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    if img.width() > ICON_MAX || img.height() > ICON_MAX || !img.color().has_alpha() {
+        return None;
+    }
+    let mut rgba = img.to_rgba8();
+    if rgba.pixels().all(|p| p[3] == 255) {
+        return None;
+    }
+    for p in rgba.pixels_mut() {
+        if p[3] > 0 {
+            let [r, g, b] = dark_rgb([p[0], p[1], p[2]], true);
+            p[0] = r;
+            p[1] = g;
+            p[2] = b;
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    rgba.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
 fn paint(c: &mut PixbufContainer, req: &Req, p: &Prepared) -> Option<Rendered> {
+    let html = if req.dark { p.dark.as_deref().unwrap_or(&p.html) } else { &p.html };
     c.resize_with_scale(req.width.ceil() as u32, 1, req.scale);
     let (width, full) = {
-        let mut doc = litehtml::Document::from_html(&p.html, c, None, req.collapse.then_some(QUOTE_CSS)).ok()?;
+        let mut doc = litehtml::Document::from_html(html, c, None, req.collapse.then_some(QUOTE_CSS)).ok()?;
         let content = doc.render(req.width);
         // Correos de ancho fijo más anchos que el hueco: se maquetan a su
         // ancho y la interfaz los encoge, como hace Gmail.
@@ -258,10 +516,8 @@ fn paint(c: &mut PixbufContainer, req: &Req, p: &Prepared) -> Option<Rendered> {
     let height = full.clamp(1.0, MAX_HEIGHT);
     c.resize_with_scale(width.ceil() as u32, height.ceil() as u32, req.scale);
     let mut links = Vec::new();
-    // Zonas de las imágenes, que en modo oscuro se dejan como están.
-    let mut photos: Vec<litehtml::Position> = Vec::new();
     {
-        let mut doc = litehtml::Document::from_html(&p.html, c, None, req.collapse.then_some(QUOTE_CSS)).ok()?;
+        let mut doc = litehtml::Document::from_html(html, c, None, req.collapse.then_some(QUOTE_CSS)).ok()?;
         let _ = doc.render(width);
         let clip = litehtml::Position { x: 0.0, y: 0.0, width, height };
         doc.draw(litehtml::DrawContext::default(), 0.0, 0.0, Some(clip));
@@ -276,43 +532,16 @@ fn paint(c: &mut PixbufContainer, req: &Req, p: &Prepared) -> Option<Rendered> {
                     links.push(Link { x: b.x, y: b.y, w: b.width, h: b.height, url: url.clone() });
                 }
             }
-            if req.dark {
-                for n in 0..p.imgs {
-                    if let Some(el) = root.select_one(&format!("#alarvi-im{n}")) {
-                        let b = el.placement();
-                        // Los iconos pequeños (flechas, bombillas, avatares) se pasan a
-                        // oscuro con el resto: suelen ser glifos sobre transparente.
-                        if (b.width > ICON_MAX || b.height > ICON_MAX) && b.y < height {
-                            photos.push(b);
-                        }
-                    }
-                }
-            }
         }
     }
     let (pw, ph) = (c.width(), c.height());
-    // tiny-skia guarda RGBA premultiplicado: sobre blanco basta sumar lo que falta de opacidad.
+    // tiny-skia guarda RGBA premultiplicado: sobre el fondo (blanco, o el
+    // gris oscuro de la app) basta sumar lo que falta de opacidad.
+    let bg = if req.dark { [0x1f_u16, 0x1f, 0x1f] } else { [255, 255, 255] };
     let mut rgb = Vec::with_capacity(pw as usize * ph as usize * 3);
     for px in c.pixels().as_chunks::<4>().0 {
-        let rest = 255 - px[3];
-        rgb.extend_from_slice(&[px[0].saturating_add(rest), px[1].saturating_add(rest), px[2].saturating_add(rest)]);
-    }
-    if req.dark {
-        // Las zonas de las imágenes en píxeles reales, fila a fila.
-        let k = req.scale;
-        let rects: Vec<(usize, usize, usize, usize)> = photos
-            .iter()
-            .map(|b| ((b.x * k).max(0.0) as usize, (b.y * k).max(0.0) as usize, ((b.x + b.width) * k) as usize, ((b.y + b.height) * k) as usize))
-            .collect();
-        let pw = pw as usize;
-        for (y, row) in rgb.chunks_exact_mut(pw * 3).enumerate() {
-            let skip: Vec<(usize, usize)> = rects.iter().filter(|r| y >= r.1 && y < r.3).map(|r| (r.0, r.2)).collect();
-            for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                if !skip.iter().any(|&(a, b)| x >= a && x < b) {
-                    darken_pixel(px);
-                }
-            }
-        }
+        let rest = 255 - px[3] as u16;
+        rgb.extend_from_slice(&[0, 1, 2].map(|i| (px[i] as u16 + bg[i] * rest / 255).min(255) as u8));
     }
     // El lienzo grande no se guarda: la imagen ya va en `rgb`.
     c.resize_with_scale(1, 1, req.scale);
@@ -335,23 +564,42 @@ mod tests {
 
     #[test]
     fn oscurece_conservando_el_tono() {
-        let mut white = [255, 255, 255];
-        darken_pixel(&mut white);
-        assert_eq!(white, [31, 31, 31]);
-        let mut black = [0, 0, 0];
-        darken_pixel(&mut black);
-        assert!(black[0] > 220);
+        assert_eq!(dark_rgb([255, 255, 255], false), [31, 31, 31]);
+        assert!(dark_rgb([0, 0, 0], true)[0] > 220);
         // Un azul de enlace se aclara y sigue siendo azul.
-        let mut blue = [11, 87, 208];
-        darken_pixel(&mut blue);
+        let blue = dark_rgb([11, 87, 208], true);
         assert!(blue[2] > blue[0] && blue[2] > blue[1] && blue[2] > 240 && blue[0] > 120, "{blue:?}");
         // Un botón amarillo se oscurece para que su texto, ya claro, se lea.
-        let mut yellow = [245, 197, 24];
-        darken_pixel(&mut yellow);
+        let yellow = dark_rgb([245, 197, 24], false);
         assert!(yellow[0] < 150 && yellow[0] > yellow[2], "{yellow:?}");
-        let (h, n) = mark_images("<IMG src=a><imgx><img/><p>");
-        assert_eq!(n, 2);
-        assert!(h.starts_with("<IMG id=\"alarvi-im0\" src=a>"));
+    }
+
+    #[test]
+    fn colores_del_html_a_oscuro() {
+        let h = dark_html(
+            "<body bgcolor=\"#FFFFFF\" style=\"color:#000; background-color: rgb(255, 255, 255)\">\
+             <a href=\"#abc\" class=\"white\" style=\"color: #0b57d0;border:1px solid #ccc\">x</a>\
+             <style>.b { background: white; color: black } p{margin:0}</style><p>texto #fff blanco</p></body>",
+        );
+        assert!(h.contains("bgcolor=\"#1f1f1f\""), "{h}");
+        assert!(!h.contains("rgb(255"), "{h}");
+        assert!(h.contains("href=\"#abc\"") && h.contains("class=\"white\""), "{h}");
+        assert!(!h.contains("#ccc") && !h.contains("#0b57d0"), "{h}");
+        assert!(h.contains(".b { background: #1f1f1f; color: #ebebeb }"), "{h}");
+        // El texto del correo no se toca.
+        assert!(h.contains("<p>texto #fff blanco</p>"), "{h}");
+    }
+
+    #[test]
+    fn parte_las_palabras_largas() {
+        let long = "arn:aws:acm:eu-west-1:359669433631:certificate/5e0916ef-09c1-4ffe";
+        let h = format!("<p title=\"{long}\">{long} corto</p><style>.a{{x:{long}}}</style>&amp;&amp;");
+        let out = break_long_words(&h);
+        assert!(out.contains("<wbr>"));
+        // Ni en atributos ni en estilos.
+        assert!(out.starts_with(&format!("<p title=\"{long}\">")));
+        assert!(out.contains(&format!("<style>.a{{x:{long}}}</style>")));
+        assert_eq!(out.replace("<wbr>", ""), h);
     }
 
     #[test]
@@ -366,7 +614,8 @@ mod tests {
     #[test]
     fn pinta_y_situa_los_enlaces() {
         let (tx, rx) = channel();
-        let v = HtmlView::new(move |r| tx.send(r).unwrap());
+        let (stx, srx) = channel();
+        let v = HtmlView::new(move |r| tx.send(r).unwrap(), move |s| stx.send(s).unwrap());
         let html = "<html><body style=\"margin:0\"><p style=\"margin:0\">texto <a href=\"https://example.com/x\">enlace</a></p>\
                     <a href=\"https://example.com/y\" style=\"display:block;height:40px\">bloque</a>\
                     <div style=\"background:#ff0000;height:20px\"></div></body></html>";
@@ -383,6 +632,12 @@ mod tests {
         assert_eq!(link_at(&r.links, first.x + 2.0, first.y + 2.0), Some("https://example.com/x"));
         assert_eq!(link_at(&r.links, 250.0, first.y + first.h + 10.0), Some("https://example.com/y"));
         assert_eq!(link_at(&r.links, 2.0, r.height - 5.0), None);
+        // Seleccionar de la primera palabra al final de la línea del enlace.
+        v.select(7, 1.0, first.y + 2.0, first.x + first.w - 1.0, first.y + 2.0);
+        let s = srx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert!(s.text.starts_with("texto") && s.text.contains("enlac"), "{:?}", s.text);
+        assert!(!s.rects.is_empty());
     }
 }
+
 
