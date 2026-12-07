@@ -4,3 +4,4 @@ config.toml
 secrets.toml
 *.eml
 .env
+dist/

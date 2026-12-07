@@ -1,0 +1,32 @@
+name: Publicar versión
+
+# Al subir una etiqueta v1.2.3 se compila en modo release y se publican el
+# .deb, la AppImage y el binario suelto en la página de la versión.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  paquetes:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias del sistema
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig-dev libxkbcommon-dev pkg-config libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar
+        run: cargo build --release --locked
+      - name: Paquetes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          ./scripts/paquete-deb.sh target/release/alarvimail "$version"
+          ./scripts/paquete-appimage.sh target/release/alarvimail "$version"
+          tar -C target/release -czf "dist/alarvimail-$version-x86_64-linux.tar.gz" alarvimail
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

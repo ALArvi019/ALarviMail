@@ -74,6 +74,18 @@ Con una caché de 50 000 mensajes, una búsqueda tarda unos 5 ms y la memoria ap
 
 ## Instalación
 
+### Paquetes
+
+En la página de [versiones](https://github.com/ALArvi019/ALarviMail/releases) hay un `.deb` (Debian, Ubuntu y derivadas), una AppImage para cualquier distribución y el binario suelto. Se generan solos al publicar una versión.
+
+```sh
+sudo apt install ./alarvimail_*_amd64.deb
+# o
+chmod +x ALarviMail-*-x86_64.AppImage && ./ALarviMail-*-x86_64.AppImage
+```
+
+### Desde el código
+
 Necesitas Rust estable reciente (1.95 o superior) y las cabeceras de fontconfig:
 
 ```sh
@@ -176,6 +188,10 @@ cargo test
 ALARVIMAIL_TEST_IMAP=127.0.0.1:31993 ALARVIMAIL_TEST_SMTP=127.0.0.1:3465 \
   ALARVIMAIL_TEST_PASSWORD=clave cargo test -- --ignored
 ./scripts/servidores-prueba.sh --parar
+
+# Paquetes a partir del binario de release (quedan en dist/)
+./scripts/paquete-deb.sh
+./scripts/paquete-appimage.sh
 ```
 
 La integración continua compila, pasa los tests y clippy, y mide la memoria en cada cambio: si la memoria propia pasa del límite, falla.
