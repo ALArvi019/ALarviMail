@@ -3,8 +3,9 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Tip, TipLayer, Icon, IconButton, Pill, Field, Chip, Avatar } from "widgets.slint";
 import { ComposeWindow } from "compose.slint";
+import { Tray } from "tray.slint";
 
-export { Theme, Icons, ComposeWindow }
+export { Theme, Icons, ComposeWindow, Tray }
 
 export struct MsgRow {
     id: int,
@@ -413,6 +414,8 @@ export component AppWindow inherits Window {
     callback set-layout(bool, bool);
     // Escala en porcentaje; 0 es la del sistema.
     in property <int> scale-pct;
+    in property <bool> tray-on;
+    callback set-tray(bool);
     callback set-scale(int);
     callback close-reading();
     in property <[AttachItem]> r-attachments;
@@ -1560,6 +1563,13 @@ export component AppWindow inherits Window {
                 clicked => {
                     root.set-scale(pct);
                 }
+            }
+        }
+        Switch {
+            text: "Icono en la bandeja del sistema (al cerrar, sigue en segundo plano)";
+            checked: root.tray-on;
+            toggled => {
+                root.set-tray(self.checked);
             }
         }
         Switch {

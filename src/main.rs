@@ -144,6 +144,8 @@ struct State {
     /// Mensajes marcados para acciones en lote, y el último clic para Mayús.
     checked: Vec<i64>,
     anchor: Option<i64>,
+    /// Icono de la bandeja del sistema, si está activado.
+    tray: Option<Tray>,
     /// Bandeja de salida: comprobación periódica y envíos en marcha.
     outbox_timer: Option<slint::Timer>,
     in_flight: std::collections::HashSet<i64>,
@@ -298,6 +300,7 @@ impl State {
         ui.set_ai_style(self.cfg.ai_style.clone().into());
         ui.set_send_delay(self.cfg.send_delay as i32);
         ui.set_pane(self.cfg.reading_pane);
+        ui.set_tray_on(self.cfg.tray);
         ui.set_scale_pct(self.cfg.scale.map(|s| (s * 100.0).round() as i32).unwrap_or(0));
         ui.set_compact(self.cfg.compact);
     }
@@ -305,6 +308,11 @@ impl State {
     fn refresh_nav(&self) {
         let ids = self.account_ids();
         let unread: HashMap<String, u32> = store::unread_by_role(&self.db, &ids).into_iter().collect();
+        if let Some(tray) = &self.tray {
+            let all: Vec<String> = self.cfg.accounts.iter().map(|a| a.id.clone()).collect();
+            let n = store::unread_by_role(&self.db, &all).into_iter().find(|(r, _)| r == "inbox").map(|x| x.1).unwrap_or(0);
+            tray.set_unread(n as i32);
+        }
         let roles = [
             ("inbox", "Recibidos", "inbox"),
             ("flagged", "Destacados", "star"),
@@ -560,6 +568,52 @@ impl State {
                     cw.set_c_show_cc(true);
                 }
             }
+        }
+    }
+
+    /// Crea o quita el icono de la bandeja del sistema.
+    fn set_tray(&mut self, on: bool) {
+        if !on {
+            self.tray = None;
+            return;
+        }
+        if self.tray.is_some() {
+            return;
+        }
+        let Ok(tray) = Tray::new() else { return };
+        tray.on_open(|| {
+            with(|s| {
+                let ui = s.ui();
+                ui.window().set_minimized(false);
+                let _ = ui.show();
+            });
+        });
+        tray.on_compose(|| {
+            with(|s| {
+                let acc = s.account.clone();
+                s.open_compose(&acc, "Mensaje nuevo", "", "", "", "", ComposeCtx::default());
+            });
+        });
+        tray.on_refresh(|| {
+            with(|s| {
+                for a in s.account_ids() {
+                    s.send_to(&a, Cmd::SyncFolder("INBOX".into()));
+                }
+            });
+        });
+        tray.on_quit(|| {
+            let _ = slint::quit_event_loop();
+        });
+        self.tray = Some(tray);
+        self.refresh_nav();
+    }
+
+    /// Cerrar la ventana: con icono en la bandeja se oculta y la app sigue.
+    fn close_main(&mut self) {
+        if self.tray.is_some() {
+            let _ = self.ui().hide();
+        } else {
+            let _ = slint::quit_event_loop();
         }
     }
 
@@ -1829,6 +1883,7 @@ fn main() -> Result<(), slint::PlatformError> {
         anchor: None,
         pending_delete: Vec::new(),
         outbox_timer: None,
+        tray: None,
         in_flight: std::collections::HashSet::new(),
         synced: HashMap::new(),
         send_timer: None,
@@ -2138,7 +2193,11 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
         ui.on_win_close(|| {
-            let _ = slint::quit_event_loop();
+            with(|s| s.close_main());
+        });
+        ui.window().on_close_requested(|| {
+            with(|s| s.close_main());
+            slint::CloseRequestResponse::KeepWindowShown
         });
     }
     ui.on_save_attachment(|index| {
@@ -2215,6 +2274,14 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_list_open(false);
             s.refresh_accounts();
             s.refresh_compose_groups();
+        });
+    });
+    ui.on_set_tray(|on| {
+        with(|s| {
+            s.cfg.tray = on;
+            let _ = s.cfg.save();
+            s.set_tray(on);
+            s.ui().set_tray_on(on);
         });
     });
     ui.on_set_scale(|pct| {
@@ -2330,7 +2397,11 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
-    with(|s| s.refresh_outbox());
+    with(|s| {
+        s.refresh_outbox();
+        let on = s.cfg.tray;
+        s.set_tray(on);
+    });
     if !offline {
         // La bandeja de salida se mira al arrancar y cada 30 segundos.
         let t = slint::Timer::default();

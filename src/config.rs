@@ -106,6 +106,10 @@ pub struct Config {
     /// Idioma al que se traduce.
     #[serde(default = "default_translate_to")]
     pub translate_to: String,
+    /// Icono en la bandeja del sistema. Con él, cerrar la ventana la deja en
+    /// segundo plano y siguen llegando los avisos.
+    #[serde(default)]
+    pub tray: bool,
     /// Escala de la interfaz (1.0 normal, 1.25, 1.5...). Sin ella se usa la del sistema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
@@ -182,6 +186,7 @@ impl Default for Config {
             cache_body_mb: default_cache_mb(),
             reading_pane: true,
             scale: None,
+            tray: false,
             compact: false,
             accounts: vec![],
         }

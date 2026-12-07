@@ -1,0 +1,42 @@
+// Icono en la bandeja del sistema, opcional. Muestra si hay correo sin leer
+// y da acceso rápido sin tener la ventana abierta.
+export component Tray inherits SystemTrayIcon {
+    in property <int> unread;
+    icon: root.unread > 0 ? @image-url("icon-unread.png") : @image-url("icon.png");
+    title: "ALarviMail";
+    tooltip: root.unread == 0 ? "ALarviMail" : root.unread == 1 ? "ALarviMail: 1 sin leer" : "ALarviMail: " + root.unread + " sin leer";
+    callback open();
+    callback compose();
+    callback refresh();
+    callback quit();
+    clicked => {
+        root.open();
+    }
+    Menu {
+        MenuItem {
+            title: "Abrir ALarviMail";
+            activated => {
+                root.open();
+            }
+        }
+        MenuItem {
+            title: "Redactar";
+            activated => {
+                root.compose();
+            }
+        }
+        MenuItem {
+            title: "Comprobar correo";
+            activated => {
+                root.refresh();
+            }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Salir";
+            activated => {
+                root.quit();
+            }
+        }
+    }
+}
