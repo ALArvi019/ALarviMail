@@ -1,0 +1,1680 @@
+import { TextEdit, ListView, ScrollView, Palette, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Icon, IconButton, Pill, Field, Chip, Avatar } from "widgets.slint";
+
+export { Theme, Icons }
+
+export struct MsgRow {
+    id: int,
+    tone: color,
+    initial: string,
+    from: string,
+    subject: string,
+    snippet: string,
+    date: string,
+    unread: bool,
+    starred: bool,
+    attach: bool,
+}
+
+export struct NavItem {
+    key: string,
+    label: string,
+    icon: string,
+    count: int,
+    is-label: bool,
+}
+
+export struct AccountItem {
+    id: string,
+    label: string,
+    tone: color,
+}
+
+export struct AttachItem {
+    name: string,
+    size: string,
+    index: int,
+}
+
+export struct AccountForm {
+    id: string,
+    name: string,
+    email: string,
+    password: string,
+    oauth: bool,
+    imap-host: string,
+    imap-port: string,
+    smtp-host: string,
+    smtp-port: string,
+    smtp-tls: bool,
+    username: string,
+    signature: string,
+    client-id: string,
+    client-secret: string,
+    authorized: bool,
+    save-sent: bool,
+}
+
+component NavRow inherits Rectangle {
+    in property <NavItem> item;
+    in property <bool> active;
+    callback clicked;
+    height: 32px;
+    border-radius: 16px;
+    background: active ? Theme.nav-selected : (ta.has-hover ? Theme.hover : transparent);
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 14px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            d: item.icon;
+            size: 18px;
+            tint: active ? Theme.on-nav-selected : Theme.text-2;
+        }
+        Text {
+            text: item.label;
+            vertical-alignment: center;
+            overflow: elide;
+            color: active ? Theme.on-nav-selected : Theme.text;
+            font-weight: active || item.count > 0 ? 700 : 400;
+            horizontal-stretch: 1;
+        }
+        if item.count > 0: Text {
+            text: item.count;
+            vertical-alignment: center;
+            color: active ? Theme.on-nav-selected : Theme.text;
+            font-size: 12px;
+            font-weight: 700;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component MessageRow inherits Rectangle {
+    in property <MsgRow> m;
+    in property <bool> selected;
+    in property <bool> show-tone;
+    callback clicked;
+    callback star;
+    height: 76px;
+    background: selected ? Theme.row-selected : (ta.has-hover ? (m.unread ? Theme.row-unread.mix(Theme.hover, 0.85) : Theme.hover) : (m.unread ? Theme.row-unread : Theme.row-read));
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    if show-tone: Rectangle {
+        x: 0;
+        width: 3px;
+        background: m.tone;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        Avatar {
+            y: 2px;
+            name: m.initial;
+            tone: m.tone;
+            size: 34px;
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: m.from;
+                    overflow: elide;
+                    color: Theme.text;
+                    font-weight: m.unread ? 700 : 400;
+                    horizontal-stretch: 1;
+                }
+                if m.attach: Icon {
+                    d: Icons.attach;
+                    size: 15px;
+                    tint: Theme.text-3;
+                }
+                Text {
+                    text: m.date;
+                    color: m.unread ? Theme.text : Theme.text-2;
+                    font-size: 12px;
+                    font-weight: m.unread ? 700 : 400;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: m.subject == "" ? "(sin asunto)" : m.subject;
+                    overflow: elide;
+                    color: Theme.text;
+                    font-weight: m.unread ? 700 : 400;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 22px;
+                    height: 18px;
+                    Icon {
+                        d: m.starred ? Icons.star : Icons.star-border;
+                        size: 17px;
+                        tint: m.starred ? Theme.star : (st.has-hover ? Theme.text-2 : Theme.text-3);
+                    }
+                    st := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.star();
+                        }
+                    }
+                }
+            }
+            Text {
+                text: m.snippet;
+                overflow: elide;
+                color: Theme.text-2;
+                font-size: 13px;
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.divider;
+    }
+}
+
+component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <length> panel-width: 520px;
+    callback close;
+    background: Theme.scrim;
+    TouchArea { }
+    Rectangle {
+        width: min(root.panel-width, root.width - 40px);
+        height: min(lay.preferred-height, root.height - 40px);
+        border-radius: 16px;
+        background: Theme.surface;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.shadow;
+        lay := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                Text {
+                    text: root.title;
+                    font-size: 20px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+            @children
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "ALarviMail";
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 860px;
+    min-height: 540px;
+    background: Theme.bg;
+    default-font-size: 14px;
+    forward-focus: keys;
+
+    // Cuentas y navegación
+    in property <[AccountItem]> accounts;
+    in property <string> current-account;
+    in property <[NavItem]> nav;
+    in property <string> current-nav;
+    in property <bool> many-accounts: accounts.length > 1;
+
+    // Lista
+    in property <[MsgRow]> messages;
+    in property <int> selected-id: -1;
+    in-out property <string> search-text;
+    in property <bool> unread-only;
+    in property <bool> searching-server;
+    in property <string> list-title;
+    in property <string> status;
+    in property <string> error;
+    in property <bool> has-accounts: true;
+
+    // Lectura
+    in property <bool> reading;
+    in property <bool> r-loading;
+    in property <string> r-subject;
+    in property <string> r-from;
+    in property <string> r-from-addr;
+    in property <string> r-initial;
+    in property <color> r-tone;
+    in property <string> r-to;
+    in property <string> r-cc;
+    in property <string> r-date;
+    in property <string> r-body;
+    in property <bool> r-starred;
+    in property <bool> r-unread;
+    in property <bool> r-has-html;
+    in property <bool> r-in-inbox;
+    in property <bool> r-in-trash;
+    in property <[AttachItem]> r-attachments;
+    in property <[string]> r-links;
+    in-out property <bool> r-show-links: false;
+
+    // Redactar
+    in-out property <bool> compose-open;
+    in property <string> compose-title: "Mensaje nuevo";
+    in property <[string]> from-options;
+    in-out property <int> c-from: 0;
+    in-out property <string> c-to;
+    in-out property <string> c-cc;
+    in-out property <string> c-bcc;
+    in-out property <bool> c-show-cc;
+    in-out property <string> c-subject;
+    in-out property <string> c-body;
+    in-out property <bool> c-signature: true;
+    in property <string> c-signature-preview;
+    in property <[string]> c-attachments;
+    in property <bool> c-sending;
+    in property <string> c-error;
+    in property <[string]> c-suggestions;
+    in-out property <string> c-suggest-field;
+
+    // Ajustes y cuentas
+    in-out property <bool> settings-open;
+    in-out property <bool> account-open;
+    in-out property <AccountForm> form;
+    in property <string> form-error;
+    in property <bool> form-busy;
+    in-out property <string> theme-mode: "system";
+    in-out property <bool> notifications: true;
+
+    callback select-account(string);
+    callback select-nav(string);
+    callback select-message(int);
+    callback search-edited(string);
+    callback search-submit(string);
+    callback toggle-unread();
+    callback refresh();
+    callback load-more();
+    callback toggle-star(int);
+    callback archive();
+    callback delete();
+    callback spam();
+    callback mark-unread();
+    callback move-inbox();
+    callback star-current();
+    callback reply();
+    callback reply-all();
+    callback forward();
+    callback open-html();
+    callback open-link(string);
+    callback save-attachment(int);
+    callback compose();
+    callback compose-send();
+    callback compose-discard();
+    callback compose-attach();
+    callback compose-remove-attachment(int);
+    callback compose-from-changed(int);
+    callback recipients-edited(string, string);
+    callback pick-suggestion(string);
+    callback set-theme(string);
+    callback set-notifications(bool);
+    callback new-account();
+    callback edit-account(string);
+    callback account-email-edited(string);
+    callback account-save();
+    callback account-authorize();
+    callback account-remove();
+    callback navigate(int);
+
+    public function apply-theme(dark: bool) {
+        Theme.dark = dark;
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    // Atajos de teclado al estilo Gmail cuando no se escribe en un campo.
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (root.compose-open || root.account-open || root.settings-open) {
+                if (event.text == Key.Escape) {
+                    root.account-open = false;
+                    root.settings-open = false;
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.modifiers.control || event.modifiers.alt) {
+                return reject;
+            }
+            if (event.text == "j" || event.text == Key.DownArrow) {
+                root.navigate(1);
+                return accept;
+            }
+            if (event.text == "k" || event.text == Key.UpArrow) {
+                root.navigate(-1);
+                return accept;
+            }
+            if (event.text == "c") {
+                root.compose();
+                return accept;
+            }
+            if (event.text == "/") {
+                search-input.focus();
+                return accept;
+            }
+            if (!root.reading) {
+                return reject;
+            }
+            if (event.text == "r") {
+                root.reply();
+                return accept;
+            }
+            if (event.text == "a") {
+                root.reply-all();
+                return accept;
+            }
+            if (event.text == "f") {
+                root.forward();
+                return accept;
+            }
+            if (event.text == "e") {
+                root.archive();
+                return accept;
+            }
+            if (event.text == "#" || event.text == Key.Delete) {
+                root.delete();
+                return accept;
+            }
+            if (event.text == "s") {
+                root.star-current();
+                return accept;
+            }
+            if (event.text == "u") {
+                root.mark-unread();
+                return accept;
+            }
+            if (event.text == "!") {
+                root.spam();
+                return accept;
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+            // Barra lateral
+            VerticalLayout {
+                width: 248px;
+                padding-top: 10px;
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-bottom: 8px;
+                spacing: 2px;
+                HorizontalLayout {
+                    height: 48px;
+                    padding-left: 14px;
+                    spacing: 10px;
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        d: Icons.mail;
+                        size: 26px;
+                        tint: Theme.accent;
+                    }
+                    Text {
+                        text: "ALarviMail";
+                        font-size: 21px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    height: 72px;
+                    HorizontalLayout {
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        alignment: start;
+                        Rectangle {
+                            width: 142px;
+                            border-radius: 16px;
+                            background: cta.has-hover ? Theme.compose.darker(4%) : Theme.compose;
+                            drop-shadow-blur: cta.has-hover ? 6px : 0;
+                            drop-shadow-color: Theme.shadow;
+                            HorizontalLayout {
+                                padding-left: 18px;
+                                spacing: 12px;
+                                Icon {
+                                    y: (parent.height - self.height) / 2;
+                                    d: Icons.edit;
+                                    size: 22px;
+                                    tint: Theme.on-compose;
+                                }
+                                Text {
+                                    text: "Redactar";
+                                    color: Theme.on-compose;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            cta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.compose();
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.many-accounts: VerticalLayout {
+                    spacing: 2px;
+                    padding-bottom: 6px;
+                    NavRow {
+                        item: { key: "", label: "Todas las cuentas", icon: Icons.all, count: 0 };
+                        active: root.current-account == "";
+                        clicked => {
+                            root.select-account("");
+                        }
+                    }
+                    for a in root.accounts: Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: root.current-account == a.id ? Theme.nav-selected : (acc-ta.has-hover ? Theme.hover : transparent);
+                        HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 14px;
+                            spacing: 16px;
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                background: a.tone;
+                            }
+                            Text {
+                                text: a.label;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                font-size: 13px;
+                                color: root.current-account == a.id ? Theme.on-nav-selected : Theme.text;
+                            }
+                        }
+                        acc-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-account(a.id);
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.divider;
+                    }
+                }
+                Rectangle {
+                  vertical-stretch: 1;
+                  Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: navcol.preferred-height;
+                    navcol := VerticalLayout {
+                        spacing: 2px;
+                        width: parent.width;
+                        for n[i] in root.nav: VerticalLayout {
+                            if n.is-label && (i == 0 || !root.nav[i - 1].is-label): HorizontalLayout {
+                                padding-left: 14px;
+                                height: 34px;
+                                Text {
+                                    text: "Etiquetas";
+                                    vertical-alignment: center;
+                                    font-size: 15px;
+                                    color: Theme.text;
+                                }
+                            }
+                            NavRow {
+                                item: n;
+                                active: root.current-nav == n.key;
+                                clicked => {
+                                    root.select-nav(n.key);
+                                }
+                            }
+                        }
+                    }
+                  }
+                }
+                HorizontalLayout {
+                    height: 44px;
+                    spacing: 4px;
+                    padding-left: 6px;
+                    IconButton {
+                        icon: Theme.dark ? Icons.sun : Icons.moon;
+                        tooltip: Theme.dark ? "Tema claro" : "Tema oscuro";
+                        clicked => {
+                            root.set-theme(Theme.dark ? "light" : "dark");
+                        }
+                    }
+                    IconButton {
+                        icon: Icons.tune;
+                        tooltip: "Ajustes";
+                        clicked => {
+                            root.settings-open = true;
+                        }
+                    }
+                    IconButton {
+                        icon: Icons.add;
+                        tooltip: "Añadir cuenta";
+                        clicked => {
+                            root.new-account();
+                        }
+                    }
+                }
+            }
+
+            // Zona principal
+            VerticalLayout {
+                padding-right: 12px;
+                padding-bottom: 12px;
+                padding-top: 8px;
+                spacing: 8px;
+                horizontal-stretch: 1;
+                // Barra de búsqueda
+                HorizontalLayout {
+                    height: 48px;
+                    spacing: 10px;
+                    Rectangle {
+                        max-width: 760px;
+                        min-width: 300px;
+                        horizontal-stretch: 1;
+                        border-radius: 24px;
+                        background: search-input.has-focus ? Theme.input-bg-focus : Theme.input-bg;
+                        drop-shadow-blur: search-input.has-focus ? 4px : 0;
+                        drop-shadow-color: Theme.shadow;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 8px;
+                            spacing: 12px;
+                            Icon {
+                                y: (parent.height - self.height) / 2;
+                                d: Icons.search;
+                                size: 22px;
+                            }
+                            search-input := TextInput {
+                                text <=> root.search-text;
+                                vertical-alignment: center;
+                                color: Theme.text;
+                                font-size: 15px;
+                                single-line: true;
+                                selection-background-color: Theme.accent.with-alpha(0.35);
+                                edited => {
+                                    root.search-edited(self.text);
+                                }
+                                accepted => {
+                                    root.search-submit(self.text);
+                                }
+                                key-pressed(event) => {
+                                    if (event.text == Key.Escape) {
+                                        self.text = "";
+                                        root.search-edited("");
+                                        keys.focus();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            if root.search-text != "": IconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: Icons.close;
+                                tooltip: "Borrar búsqueda";
+                                clicked => {
+                                    root.search-text = "";
+                                    root.search-edited("");
+                                }
+                            }
+                        }
+                        if search-input.text == "": Text {
+                            x: 54px;
+                            text: "Buscar correo";
+                            color: Theme.text-3;
+                            font-size: 15px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Chip {
+                        y: (parent.height - self.height) / 2;
+                        text: "No leídos";
+                        icon: Icons.filter;
+                        active: root.unread-only;
+                        clicked => {
+                            root.toggle-unread();
+                        }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.refresh;
+                        tooltip: "Comprobar correo";
+                        clicked => {
+                            root.refresh();
+                        }
+                    }
+                    Text {
+                        text: root.status;
+                        color: Theme.text-2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 0;
+                        width: 240px;
+                    }
+                }
+
+                if root.error != "": Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: Theme.danger.with-alpha(0.15);
+                    Text {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        text: root.error;
+                        color: Theme.danger;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        height: parent.height;
+                    }
+                }
+
+                // Lista y lectura
+                HorizontalLayout {
+                    spacing: 8px;
+                    vertical-stretch: 1;
+                    Rectangle {
+                        min-width: 340px;
+                        preferred-width: 430px;
+                        horizontal-stretch: 1;
+                        border-radius: 16px;
+                        background: Theme.surface;
+                        clip: true;
+                        VerticalLayout {
+                            HorizontalLayout {
+                                height: 44px;
+                                padding-left: 16px;
+                                padding-right: 12px;
+                                Text {
+                                    text: root.list-title;
+                                    color: Theme.text;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                if root.searching-server: Text {
+                                    text: "buscando…";
+                                    color: Theme.text-2;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.divider;
+                            }
+                            if !root.has-accounts: VerticalLayout {
+                                alignment: center;
+                                spacing: 16px;
+                                padding: 30px;
+                                Text {
+                                    text: "Todavía no hay ninguna cuenta";
+                                    color: Theme.text;
+                                    font-size: 17px;
+                                    horizontal-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Pill {
+                                        text: "Añadir cuenta";
+                                        icon: Icons.add;
+                                        primary: true;
+                                        clicked => {
+                                            root.new-account();
+                                        }
+                                    }
+                                }
+                            }
+                            if root.has-accounts && root.messages.length == 0: VerticalLayout {
+                                alignment: center;
+                                padding: 30px;
+                                Text {
+                                    text: root.search-text != "" ? "Sin resultados" : (root.unread-only ? "No hay correos sin leer" : "No hay correos aquí");
+                                    color: Theme.text-2;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                            if root.has-accounts && root.messages.length > 0: ListView {
+                                vertical-stretch: 1;
+                                for m[i] in root.messages: VerticalLayout {
+                                    MessageRow {
+                                        m: m;
+                                        selected: m.id == root.selected-id;
+                                        show-tone: root.many-accounts && root.current-account == "";
+                                        clicked => {
+                                            keys.focus();
+                                            root.select-message(m.id);
+                                        }
+                                        star => {
+                                            root.toggle-star(m.id);
+                                        }
+                                    }
+                                    if i == root.messages.length - 1: Rectangle {
+                                        height: 52px;
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            padding: 8px;
+                                            Pill {
+                                                text: "Cargar más";
+                                                clicked => {
+                                                    root.load-more();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Panel de lectura
+                    Rectangle {
+                        horizontal-stretch: 3;
+                        min-width: 420px;
+                        border-radius: 16px;
+                        background: Theme.surface;
+                        clip: true;
+                        if !root.reading: VerticalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                alignment: center;
+                                Icon {
+                                    d: Icons.mail;
+                                    size: 64px;
+                                    tint: Theme.divider;
+                                }
+                            }
+                            Text {
+                                text: "Elige un correo para leerlo";
+                                color: Theme.text-3;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: "j/k para moverte, c para redactar, / para buscar";
+                                color: Theme.text-3;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                        if root.reading: VerticalLayout {
+                            // Barra de acciones
+                            HorizontalLayout {
+                                height: 48px;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 2px;
+                                if !root.r-in-inbox: IconButton {
+                                    y: 6px;
+                                    icon: Icons.inbox;
+                                    tooltip: "Mover a Recibidos";
+                                    clicked => {
+                                        root.move-inbox();
+                                    }
+                                }
+                                if root.r-in-inbox: IconButton {
+                                    y: 6px;
+                                    icon: Icons.archive;
+                                    tooltip: "Archivar (e)";
+                                    clicked => {
+                                        root.archive();
+                                    }
+                                }
+                                IconButton {
+                                    y: 6px;
+                                    icon: Icons.spam;
+                                    tooltip: "Spam (!)";
+                                    clicked => {
+                                        root.spam();
+                                    }
+                                }
+                                IconButton {
+                                    y: 6px;
+                                    icon: Icons.delete;
+                                    tooltip: root.r-in-trash ? "Eliminar para siempre" : "Eliminar (#)";
+                                    clicked => {
+                                        root.delete();
+                                    }
+                                }
+                                Rectangle {
+                                    width: 12px;
+                                }
+                                IconButton {
+                                    y: 6px;
+                                    icon: Icons.mail;
+                                    tooltip: "Marcar como no leído (u)";
+                                    clicked => {
+                                        root.mark-unread();
+                                    }
+                                }
+                                IconButton {
+                                    y: 6px;
+                                    icon: root.r-starred ? Icons.star : Icons.star-border;
+                                    tint: root.r-starred ? Theme.star : Theme.text-2;
+                                    tooltip: "Destacar (s)";
+                                    clicked => {
+                                        root.star-current();
+                                    }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                }
+                                if root.r-has-html: IconButton {
+                                    y: 6px;
+                                    icon: Icons.open-new;
+                                    tooltip: "Ver en el navegador";
+                                    clicked => {
+                                        root.open-html();
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.divider;
+                            }
+                            flick := Flickable {
+                                vertical-stretch: 1;
+                                content-height: body-col.preferred-height;
+                                body-col := VerticalLayout {
+                                    width: flick.width;
+                                    padding: 24px;
+                                    padding-top: 18px;
+                                    spacing: 16px;
+                                    Text {
+                                        text: root.r-subject == "" ? "(sin asunto)" : root.r-subject;
+                                        font-size: 22px;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Avatar {
+                                            name: root.r-initial;
+                                            tone: root.r-tone;
+                                            size: 40px;
+                                        }
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            horizontal-stretch: 1;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Text {
+                                                    text: root.r-from;
+                                                    color: Theme.text;
+                                                    font-weight: 700;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: "<" + root.r-from-addr + ">";
+                                                    color: Theme.text-2;
+                                                    font-size: 12px;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                Text {
+                                                    text: root.r-date;
+                                                    color: Theme.text-2;
+                                                    font-size: 12px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            Text {
+                                                text: "para " + root.r-to + (root.r-cc != "" ? ", cc " + root.r-cc : "");
+                                                color: Theme.text-2;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                    if root.r-loading: Text {
+                                        text: "Cargando…";
+                                        color: Theme.text-2;
+                                    }
+                                    TextInput {
+                                        text: root.r-body;
+                                        read-only: true;
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        color: Theme.text;
+                                        font-size: 14px;
+                                        selection-background-color: Theme.accent.with-alpha(0.35);
+                                    }
+                                    if root.r-attachments.length > 0: VerticalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: root.r-attachments.length == 1 ? "1 adjunto" : root.r-attachments.length + " adjuntos";
+                                            color: Theme.text-2;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        for at in root.r-attachments: Rectangle {
+                                            height: 44px;
+                                            border-radius: 8px;
+                                            border-width: 1px;
+                                            border-color: Theme.divider;
+                                            background: at-ta.has-hover ? Theme.hover : transparent;
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 12px;
+                                                spacing: 10px;
+                                                Icon {
+                                                    y: (parent.height - self.height) / 2;
+                                                    d: Icons.attach;
+                                                    size: 18px;
+                                                }
+                                                Text {
+                                                    text: at.name;
+                                                    color: Theme.text;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                Text {
+                                                    text: at.size;
+                                                    color: Theme.text-2;
+                                                    font-size: 12px;
+                                                    vertical-alignment: center;
+                                                }
+                                                Icon {
+                                                    y: (parent.height - self.height) / 2;
+                                                    d: Icons.download;
+                                                    size: 18px;
+                                                }
+                                            }
+                                            at-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.save-attachment(at.index);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if root.r-links.length > 0: VerticalLayout {
+                                        spacing: 4px;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            Chip {
+                                                text: (root.r-show-links ? "Ocultar enlaces" : "Enlaces") + " (" + root.r-links.length + ")";
+                                                icon: Icons.link;
+                                                active: root.r-show-links;
+                                                clicked => {
+                                                    root.r-show-links = !root.r-show-links;
+                                                }
+                                            }
+                                        }
+                                        if root.r-show-links: VerticalLayout {
+                                            spacing: 2px;
+                                            for l in root.r-links: Rectangle {
+                                                height: 26px;
+                                                border-radius: 4px;
+                                                background: l-ta.has-hover ? Theme.hover : transparent;
+                                                Text {
+                                                    x: 6px;
+                                                    width: parent.width - 12px;
+                                                    text: l;
+                                                    color: Theme.accent;
+                                                    font-size: 12px;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                    height: parent.height;
+                                                }
+                                                l-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.open-link(l);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        padding-top: 8px;
+                                        Pill {
+                                            text: "Responder";
+                                            icon: Icons.reply;
+                                            clicked => {
+                                                root.reply();
+                                            }
+                                        }
+                                        Pill {
+                                            text: "Responder a todos";
+                                            icon: Icons.reply-all;
+                                            clicked => {
+                                                root.reply-all();
+                                            }
+                                        }
+                                        Pill {
+                                            text: "Reenviar";
+                                            icon: Icons.forward;
+                                            clicked => {
+                                                root.forward();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Ventana de redactar, flotante abajo a la derecha como en Gmail
+    if root.compose-open: Rectangle {
+        x: root.width - self.width - 24px;
+        y: root.height - self.height;
+        width: min(600px, root.width - 48px);
+        height: min(620px, root.height - 40px);
+        border-radius: 12px;
+        background: Theme.surface;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: Theme.shadow;
+        clip: true;
+        init => {
+            if (root.c-to == "") {
+                to-input.focus();
+            } else {
+                body-edit.focus();
+            }
+        }
+        TouchArea { }
+        VerticalLayout {
+            Rectangle {
+                height: 42px;
+                background: Theme.compose-header;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 4px;
+                    Text {
+                        text: root.compose-title;
+                        color: Theme.text;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    IconButton {
+                        y: 3px;
+                        icon: Icons.close;
+                        tooltip: "Cerrar";
+                        clicked => {
+                            root.compose-discard();
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                if root.from-options.length > 1: HorizontalLayout {
+                    height: 38px;
+                    spacing: 8px;
+                    Text {
+                        text: "De";
+                        color: Theme.text-2;
+                        vertical-alignment: center;
+                        width: 44px;
+                    }
+                    for f[i] in root.from-options: Chip {
+                        y: 3px;
+                        text: f;
+                        active: root.c-from == i;
+                        clicked => {
+                            root.c-from = i;
+                            root.compose-from-changed(i);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 38px;
+                    spacing: 8px;
+                    alignment: stretch;
+                    Text {
+                        text: "Para";
+                        color: Theme.text-2;
+                        vertical-alignment: center;
+                        width: 44px;
+                    }
+                    to-input := TextInput {
+                        text <=> root.c-to;
+                        vertical-alignment: center;
+                        color: Theme.text;
+                        single-line: true;
+                        selection-background-color: Theme.accent.with-alpha(0.35);
+                        edited => {
+                            root.recipients-edited("to", self.text);
+                        }
+                    }
+                    if !root.c-show-cc: Text {
+                        text: "Cc Cco";
+                        color: Theme.text-2;
+                        vertical-alignment: center;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.c-show-cc = true;
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.divider;
+                }
+                if root.c-show-cc: VerticalLayout {
+                    HorizontalLayout {
+                        height: 38px;
+                        spacing: 8px;
+                        Text {
+                            text: "Cc";
+                            color: Theme.text-2;
+                            vertical-alignment: center;
+                            width: 44px;
+                        }
+                        TextInput {
+                            text <=> root.c-cc;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            single-line: true;
+                            selection-background-color: Theme.accent.with-alpha(0.35);
+                            edited => {
+                                root.recipients-edited("cc", self.text);
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.divider;
+                    }
+                    HorizontalLayout {
+                        height: 38px;
+                        spacing: 8px;
+                        Text {
+                            text: "Cco";
+                            color: Theme.text-2;
+                            vertical-alignment: center;
+                            width: 44px;
+                        }
+                        TextInput {
+                            text <=> root.c-bcc;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            single-line: true;
+                            selection-background-color: Theme.accent.with-alpha(0.35);
+                            edited => {
+                                root.recipients-edited("bcc", self.text);
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.divider;
+                    }
+                }
+                if root.c-suggestions.length > 0: VerticalLayout {
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    for s in root.c-suggestions: Rectangle {
+                        height: 28px;
+                        border-radius: 6px;
+                        background: s-ta.has-hover ? Theme.hover : Theme.chip;
+                        Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: s;
+                            color: Theme.text;
+                            font-size: 13px;
+                            overflow: elide;
+                            height: parent.height;
+                            vertical-alignment: center;
+                        }
+                        s-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.pick-suggestion(s);
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 38px;
+                    subject-input := TextInput {
+                        text <=> root.c-subject;
+                        vertical-alignment: center;
+                        color: Theme.text;
+                        single-line: true;
+                        selection-background-color: Theme.accent.with-alpha(0.35);
+                    }
+                    if subject-input.text == "": Text {
+                        x: 0;
+                        text: "Asunto";
+                        color: Theme.text-3;
+                        vertical-alignment: center;
+                        height: parent.height;
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.divider;
+                }
+            }
+            body-edit := TextEdit {
+                vertical-stretch: 1;
+                text <=> root.c-body;
+                wrap: word-wrap;
+                font-size: 14px;
+            }
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 6px;
+                if root.c-signature-preview != "": HorizontalLayout {
+                    spacing: 8px;
+                    height: 26px;
+                    Switch {
+                        checked <=> root.c-signature;
+                        text: "Incluir firma";
+                    }
+                }
+                if root.c-signature && root.c-signature-preview != "": Text {
+                    text: root.c-signature-preview;
+                    color: Theme.text-3;
+                    font-size: 11px;
+                    max-height: 60px;
+                    overflow: elide;
+                    wrap: word-wrap;
+                }
+                for a[i] in root.c-attachments: Rectangle {
+                    height: 30px;
+                    border-radius: 6px;
+                    background: Theme.chip;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        spacing: 8px;
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            d: Icons.attach;
+                            size: 16px;
+                        }
+                        Text {
+                            text: a;
+                            color: Theme.text;
+                            font-size: 13px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        IconButton {
+                            y: -3px;
+                            icon: Icons.close;
+                            icon-size: 16px;
+                            clicked => {
+                                root.compose-remove-attachment(i);
+                            }
+                        }
+                    }
+                }
+                if root.c-error != "": Text {
+                    text: root.c-error;
+                    color: Theme.danger;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                height: 60px;
+                padding: 12px;
+                padding-left: 16px;
+                spacing: 8px;
+                alignment: start;
+                Pill {
+                    text: root.c-sending ? "Enviando…" : "Enviar";
+                    icon: Icons.send;
+                    primary: true;
+                    enabled: !root.c-sending;
+                    clicked => {
+                        root.compose-send();
+                    }
+                }
+                IconButton {
+                    icon: Icons.attach;
+                    tooltip: "Adjuntar archivos";
+                    clicked => {
+                        root.compose-attach();
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: Icons.delete;
+                    tooltip: "Descartar borrador";
+                    clicked => {
+                        root.compose-discard();
+                    }
+                }
+            }
+        }
+    }
+
+    // Ajustes
+    if root.settings-open: Dialog {
+        title: "Ajustes";
+        close => {
+            root.settings-open = false;
+        }
+        Text {
+            text: "Tema";
+            color: Theme.text-2;
+            font-size: 13px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Chip {
+                text: "Sistema";
+                active: root.theme-mode == "system";
+                clicked => {
+                    root.set-theme("system");
+                }
+            }
+            Chip {
+                text: "Claro";
+                icon: Icons.sun;
+                active: root.theme-mode == "light";
+                clicked => {
+                    root.set-theme("light");
+                }
+            }
+            Chip {
+                text: "Oscuro";
+                icon: Icons.moon;
+                active: root.theme-mode == "dark";
+                clicked => {
+                    root.set-theme("dark");
+                }
+            }
+        }
+        Switch {
+            text: "Avisar de correo nuevo";
+            checked <=> root.notifications;
+            toggled => {
+                root.set-notifications(self.checked);
+            }
+        }
+        Text {
+            text: "Cuentas";
+            color: Theme.text-2;
+            font-size: 13px;
+        }
+        for a in root.accounts: Rectangle {
+            height: 40px;
+            border-radius: 8px;
+            background: ac-ta.has-hover ? Theme.hover : Theme.chip;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 12px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: a.tone;
+                }
+                Text {
+                    text: a.label;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    d: Icons.edit;
+                    size: 18px;
+                }
+            }
+            ac-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.settings-open = false;
+                    root.edit-account(a.id);
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Pill {
+                text: "Añadir cuenta";
+                icon: Icons.add;
+                clicked => {
+                    root.settings-open = false;
+                    root.new-account();
+                }
+            }
+        }
+    }
+
+    // Alta y edición de cuentas
+    if root.account-open: Dialog {
+        title: root.form.id == "" ? "Añadir cuenta" : "Editar cuenta";
+        panel-width: 620px;
+        close => {
+            root.account-open = false;
+        }
+        ScrollView {
+            min-height: min(560px, root.height - 200px);
+            VerticalLayout {
+                spacing: 10px;
+                padding-right: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Field {
+                        label: "Nombre que verán al recibir";
+                        text <=> root.form.name;
+                    }
+                    Field {
+                        label: "Correo";
+                        text <=> root.form.email;
+                        edited(t) => {
+                            root.account-email-edited(t);
+                        }
+                    }
+                }
+                Text {
+                    text: "Acceso";
+                    color: Theme.text-2;
+                    font-size: 12px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Chip {
+                        text: "Contraseña o contraseña de aplicación";
+                        active: !root.form.oauth;
+                        clicked => {
+                            root.form.oauth = false;
+                        }
+                    }
+                    Chip {
+                        text: "Google (OAuth)";
+                        active: root.form.oauth;
+                        clicked => {
+                            root.form.oauth = true;
+                        }
+                    }
+                }
+                if !root.form.oauth: Field {
+                    label: root.form.id == "" ? "Contraseña" : "Contraseña (vacía para no cambiarla)";
+                    password: true;
+                    text <=> root.form.password;
+                }
+                if root.form.oauth: VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Usa un cliente OAuth de tipo «Aplicación de escritorio» creado en tu Google Cloud. El secreto se guarda en el llavero del sistema.";
+                        color: Theme.text-2;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    Field {
+                        label: "ID de cliente";
+                        text <=> root.form.client-id;
+                    }
+                    Field {
+                        label: "Secreto de cliente (vacío para no cambiarlo)";
+                        password: true;
+                        text <=> root.form.client-secret;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Pill {
+                            text: root.form.authorized ? "Volver a autorizar" : "Autorizar con Google";
+                            enabled: !root.form-busy;
+                            clicked => {
+                                root.account-authorize();
+                            }
+                        }
+                        Text {
+                            text: root.form.authorized ? "Autorizada" : "Sin autorizar";
+                            color: root.form.authorized ? Theme.accent : Theme.text-2;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Field {
+                        label: "Servidor IMAP";
+                        text <=> root.form.imap-host;
+                        horizontal-stretch: 3;
+                    }
+                    Field {
+                        label: "Puerto";
+                        text <=> root.form.imap-port;
+                        horizontal-stretch: 1;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Field {
+                        label: "Servidor SMTP";
+                        text <=> root.form.smtp-host;
+                        horizontal-stretch: 3;
+                    }
+                    Field {
+                        label: "Puerto";
+                        text <=> root.form.smtp-port;
+                        horizontal-stretch: 1;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Chip {
+                        text: "STARTTLS";
+                        active: !root.form.smtp-tls;
+                        clicked => {
+                            root.form.smtp-tls = false;
+                        }
+                    }
+                    Chip {
+                        text: "SSL/TLS";
+                        active: root.form.smtp-tls;
+                        clicked => {
+                            root.form.smtp-tls = true;
+                        }
+                    }
+                }
+                Field {
+                    label: "Usuario (si no es el correo)";
+                    text <=> root.form.username;
+                }
+                Switch {
+                    text: "Guardar copia en Enviados (Gmail ya lo hace solo)";
+                    checked <=> root.form.save-sent;
+                }
+                Text {
+                    text: "Firma (HTML)";
+                    color: Theme.text-2;
+                    font-size: 12px;
+                }
+                TextEdit {
+                    height: 160px;
+                    text <=> root.form.signature;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                }
+            }
+        }
+        if root.form-error != "": Text {
+            text: root.form-error;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            if root.form.id != "": Pill {
+                text: "Eliminar cuenta";
+                icon: Icons.delete;
+                clicked => {
+                    root.account-remove();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Pill {
+                text: "Cancelar";
+                clicked => {
+                    root.account-open = false;
+                }
+            }
+            Pill {
+                text: "Guardar";
+                primary: true;
+                enabled: !root.form-busy;
+                clicked => {
+                    root.account-save();
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,671 @@
+//! Un hilo por cuenta con una única conexión IMAP. Recibe órdenes de la
+//! interfaz, escribe en la caché SQLite y avisa con eventos. Sin runtime
+//! asíncrono: un hilo dormido en un canal apenas ocupa memoria.
+
+use crate::config::{Account, AuthKind, SmtpSecurity};
+use crate::store::{self, FolderState};
+use imap::types::Flag;
+use imap_proto::NameAttribute;
+use native_tls::TlsStream;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::Duration;
+
+type Session = imap::Session<TlsStream<TcpStream>>;
+
+pub enum Cmd {
+    SyncAll,
+    SyncFolder(String),
+    LoadOlder(String),
+    Open { id: i64 },
+    SetSeen { id: i64, on: bool },
+    SetFlagged { id: i64, on: bool },
+    /// Mover a una carpeta especial: "archive", "trash", "junk" o "inbox".
+    Move { id: i64, to_role: String },
+    Send(Box<crate::mail::Outgoing>),
+    Search { query: String, seq: u64 },
+    SaveAttachment { id: i64, index: usize, path: String },
+    Authorize,
+    Shutdown,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Status { account: String, text: String },
+    Error { account: String, text: String },
+    ListChanged,
+    FoldersChanged,
+    BodyReady { id: i64 },
+    Sent { error: Option<String> },
+    SearchResults { seq: u64, ids: Vec<i64> },
+    Authorized { error: Option<String> },
+}
+
+pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
+
+pub struct Settings {
+    pub initial_messages: u32,
+    pub poll: Duration,
+    pub notifications: bool,
+    pub google_client_id: String,
+}
+
+pub fn spawn(acc: Account, settings: Settings, rx: Receiver<Cmd>, sink: EventSink) {
+    let name = format!("cuenta-{}", acc.id);
+    let _ = std::thread::Builder::new()
+        .name(name)
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let db = match store::open() {
+                Ok(db) => db,
+                Err(e) => {
+                    sink(Event::Error { account: acc.id.clone(), text: format!("Caché: {e}") });
+                    return;
+                }
+            };
+            let mut w = Worker {
+                acc,
+                settings,
+                db,
+                session: None,
+                selected: None,
+                token: Default::default(),
+                sink,
+                background: VecDeque::new(),
+                first_sync_done: false,
+            };
+            w.run(rx);
+        });
+}
+
+struct Worker {
+    acc: Account,
+    settings: Settings,
+    db: rusqlite::Connection,
+    session: Option<Session>,
+    selected: Option<String>,
+    token: crate::oauth::AccessToken,
+    sink: EventSink,
+    background: VecDeque<Cmd>,
+    first_sync_done: bool,
+}
+
+struct XOAuth2 {
+    user: String,
+    token: String,
+}
+
+impl imap::Authenticator for XOAuth2 {
+    type Response = String;
+    fn process(&self, challenge: &[u8]) -> String {
+        if challenge.is_empty() {
+            format!("user={}\x01auth=Bearer {}\x01\x01", self.user, self.token)
+        } else {
+            // Google manda el error en el reto: respuesta vacía para terminar.
+            String::new()
+        }
+    }
+}
+
+const HEADER_QUERY: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] BODY.PEEK[TEXT]<0.2048>)";
+const CHUNK: u32 = 100;
+
+fn role_of(name: &str, attrs: &[NameAttribute]) -> &'static str {
+    if name.eq_ignore_ascii_case("INBOX") {
+        return "inbox";
+    }
+    for a in attrs {
+        match a {
+            NameAttribute::All => return "all",
+            NameAttribute::Archive => return "archive",
+            NameAttribute::Drafts => return "drafts",
+            NameAttribute::Flagged => return "flagged",
+            NameAttribute::Junk => return "junk",
+            NameAttribute::Sent => return "sent",
+            NameAttribute::Trash => return "trash",
+            _ => {}
+        }
+    }
+    // Servidores sin SPECIAL-USE: se adivina por el nombre.
+    let last = name.rsplit(['/', '.']).next().unwrap_or(name).to_lowercase();
+    match last.as_str() {
+        "sent" | "sent items" | "sent messages" | "enviados" | "elementos enviados" => "sent",
+        "drafts" | "borradores" => "drafts",
+        "trash" | "deleted items" | "deleted messages" | "papelera" | "elementos eliminados" => "trash",
+        "junk" | "spam" | "junk e-mail" | "correo no deseado" => "junk",
+        "archive" | "archivo" | "archivados" => "archive",
+        _ => "",
+    }
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn imap_err(e: imap::Error) -> String {
+    match e {
+        imap::Error::No(r) => r.information,
+        imap::Error::Bad(r) => r.information,
+        other => other.to_string(),
+    }
+}
+
+impl Worker {
+    fn emit(&self, ev: Event) {
+        (self.sink)(ev)
+    }
+
+    fn status(&self, text: impl Into<String>) {
+        self.emit(Event::Status { account: self.acc.id.clone(), text: text.into() });
+    }
+
+    fn run(&mut self, rx: Receiver<Cmd>) {
+        loop {
+            // Las órdenes del usuario van antes que la sincronización de fondo.
+            let cmd = match rx.try_recv() {
+                Ok(c) => c,
+                Err(_) => match self.background.pop_front() {
+                    Some(c) => c,
+                    None => match rx.recv_timeout(self.settings.poll) {
+                        Ok(c) => c,
+                        Err(RecvTimeoutError::Timeout) => Cmd::SyncFolder("INBOX".into()),
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    },
+                },
+            };
+            if let Cmd::Shutdown = cmd {
+                break;
+            }
+            let result = self.handle(cmd);
+            if let Err(e) = result {
+                // Conexión rota o error de servidor: se cierra y se reabre en la siguiente orden.
+                self.session = None;
+                self.selected = None;
+                self.emit(Event::Error { account: self.acc.id.clone(), text: e });
+            }
+        }
+        if let Some(mut s) = self.session.take() {
+            let _ = s.logout();
+        }
+    }
+
+    fn secret(&self) -> Result<String, String> {
+        match self.acc.auth {
+            AuthKind::Password => crate::secrets::get(&crate::secrets::password_key(&self.acc.id))
+                .ok_or_else(|| "Falta la contraseña de la cuenta".to_string()),
+            AuthKind::OauthGoogle => {
+                crate::secrets::get(&crate::secrets::refresh_key(&self.acc.id))
+                    .ok_or_else(|| "La cuenta no está autorizada con Google".to_string())
+            }
+        }
+    }
+
+    fn access_token(&mut self) -> Result<String, String> {
+        let refresh = self.secret()?;
+        let secret = crate::secrets::get(crate::secrets::GOOGLE_SECRET_KEY).unwrap_or_default();
+        let id = self.settings.google_client_id.clone();
+        if id.is_empty() {
+            return Err("Falta el ID de cliente OAuth de Google".into());
+        }
+        self.token.get(&id, &secret, &refresh)
+    }
+
+    fn connect(&mut self) -> Result<&mut Session, String> {
+        if self.session.is_none() {
+            self.status("Conectando…");
+            let addr = (self.acc.imap_host.as_str(), self.acc.imap_port)
+                .to_socket_addrs()
+                .map_err(|e| format!("No se encuentra {}: {e}", self.acc.imap_host))?
+                .next()
+                .ok_or("Servidor IMAP sin dirección")?;
+            let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(20))
+                .map_err(|e| format!("Sin conexión con {}: {e}", self.acc.imap_host))?;
+            tcp.set_read_timeout(Some(Duration::from_secs(90))).ok();
+            tcp.set_write_timeout(Some(Duration::from_secs(60))).ok();
+            let tls = native_tls::TlsConnector::new()
+                .map_err(|e| e.to_string())?
+                .connect(&self.acc.imap_host, tcp)
+                .map_err(|e| format!("TLS: {e}"))?;
+            let mut client = imap::Client::new(tls);
+            client.read_greeting().map_err(imap_err)?;
+            let user = self.acc.login().to_string();
+            let session = match self.acc.auth {
+                AuthKind::Password => {
+                    let pass = self.secret()?;
+                    client.login(&user, &pass).map_err(|(e, _)| format!("Acceso rechazado: {}", imap_err(e)))?
+                }
+                AuthKind::OauthGoogle => {
+                    let token = self.access_token()?;
+                    let auth = XOAuth2 { user, token };
+                    client.authenticate("XOAUTH2", &auth).map_err(|(e, _)| {
+                        self.token.invalidate();
+                        format!("Google rechazó el acceso: {}", imap_err(e))
+                    })?
+                }
+            };
+            self.session = Some(session);
+            self.selected = None;
+        }
+        Ok(self.session.as_mut().unwrap())
+    }
+
+    fn select(&mut self, folder: &str) -> Result<imap::types::Mailbox, String> {
+        let s = self.connect()?;
+        let mb = s.select(folder).map_err(imap_err)?;
+        self.selected = Some(folder.to_string());
+        Ok(mb)
+    }
+
+    /// Selecciona la carpeta solo si no lo estaba ya.
+    fn ensure_selected(&mut self, folder: &str) -> Result<(), String> {
+        if self.selected.as_deref() != Some(folder) || self.session.is_none() {
+            self.select(folder)?;
+        }
+        Ok(())
+    }
+
+    fn handle(&mut self, cmd: Cmd) -> Result<(), String> {
+        let acc = self.acc.id.clone();
+        match cmd {
+            Cmd::SyncAll => {
+                self.sync_folder_list()?;
+                self.sync_folder("INBOX", true)?;
+                for role in ["sent", "drafts", "flagged"] {
+                    if let Some(name) = store::folder_by_role(&self.db, &acc, role) {
+                        self.background.push_back(Cmd::SyncFolder(name));
+                    }
+                }
+            }
+            Cmd::SyncFolder(name) => {
+                let first = !self.first_sync_done;
+                if first && name == "INBOX" {
+                    // Primera vez: lista de carpetas también.
+                    self.sync_folder_list()?;
+                }
+                self.sync_folder(&name, false)?;
+            }
+            Cmd::LoadOlder(name) => self.load_older(&name)?,
+            Cmd::Open { id } => self.open(id)?,
+            Cmd::SetSeen { id, on } => self.set_flag(id, Flag::Seen, on)?,
+            Cmd::SetFlagged { id, on } => self.set_flag(id, Flag::Flagged, on)?,
+            Cmd::Move { id, to_role } => self.move_to(id, &to_role)?,
+            Cmd::Send(o) => {
+                let r = self.send(&o);
+                let ok = r.is_ok();
+                self.emit(Event::Sent { error: r.err() });
+                if ok {
+                    if let Some(sent) = store::folder_by_role(&self.db, &acc, "sent") {
+                        self.background.push_back(Cmd::SyncFolder(sent));
+                    }
+                }
+            }
+            Cmd::Search { query, seq } => self.search(&query, seq)?,
+            Cmd::SaveAttachment { id, index, path } => self.save_attachment(id, index, &path)?,
+            Cmd::Authorize => {
+                let r = self.authorize();
+                let ok = r.is_ok();
+                self.emit(Event::Authorized { error: r.err() });
+                if ok {
+                    self.background.push_back(Cmd::SyncAll);
+                }
+            }
+            Cmd::Shutdown => {}
+        }
+        Ok(())
+    }
+
+    fn authorize(&mut self) -> Result<(), String> {
+        let id = self.settings.google_client_id.clone();
+        let secret = crate::secrets::get(crate::secrets::GOOGLE_SECRET_KEY).unwrap_or_default();
+        if id.is_empty() || secret.is_empty() {
+            return Err("Faltan el ID y el secreto del cliente OAuth de Google".into());
+        }
+        self.status("Esperando la autorización en el navegador…");
+        let refresh = crate::oauth::authorize(&id, &secret, &self.acc.email)?;
+        crate::secrets::set(&crate::secrets::refresh_key(&self.acc.id), &refresh);
+        self.token.invalidate();
+        self.session = None;
+        Ok(())
+    }
+
+    fn sync_folder_list(&mut self) -> Result<(), String> {
+        let acc = self.acc.id.clone();
+        let s = self.connect()?;
+        let names = s.list(Some(""), Some("*")).map_err(imap_err)?;
+        let mut keep = Vec::new();
+        for n in names.iter() {
+            let attrs = n.attributes();
+            if attrs.iter().any(|a| matches!(a, NameAttribute::NoSelect)) {
+                continue;
+            }
+            let name = n.name().to_string();
+            let role = role_of(&name, attrs);
+            store::upsert_folder(&self.db, &acc, &name, role).map_err(|e| e.to_string())?;
+            keep.push(name);
+        }
+        store::remove_missing_folders(&self.db, &acc, &keep).map_err(|e| e.to_string())?;
+        self.first_sync_done = true;
+        self.emit(Event::FoldersChanged);
+        Ok(())
+    }
+
+    /// Trae cabeceras y las guarda. Devuelve los UID nuevos no leídos.
+    fn fetch_headers(&mut self, folder: &str, set: &str, by_uid: bool) -> Result<Vec<(String, String)>, String> {
+        let acc = self.acc.id.clone();
+        let s = self.connect()?;
+        let fetches = if by_uid {
+            s.uid_fetch(set, HEADER_QUERY)
+        } else {
+            s.fetch(set, HEADER_QUERY)
+        }
+        .map_err(imap_err)?;
+        let mut fresh = Vec::new();
+        let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        for f in fetches.iter() {
+            let Some(uid) = f.uid else { continue };
+            let mut raw = f.header().map(|h| h.to_vec()).unwrap_or_default();
+            if let Some(t) = f.text() {
+                raw.extend_from_slice(t);
+            }
+            let seen = f.flags().iter().any(|x| matches!(x, Flag::Seen));
+            let flagged = f.flags().iter().any(|x| matches!(x, Flag::Flagged));
+            let idate = f.internal_date().map(|d| d.timestamp()).unwrap_or(0);
+            let h = crate::mail::parse_header(uid, &raw, seen, flagged, idate);
+            let existed = store::has_uid(&tx, &acc, folder, uid);
+            store::insert_header(&tx, &acc, folder, &h).map_err(|e| e.to_string())?;
+            if !existed && !seen {
+                let from = if h.from_name.is_empty() { h.from_addr.clone() } else { h.from_name.clone() };
+                fresh.push((from, h.subject.clone()));
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(fresh)
+    }
+
+    fn sync_folder(&mut self, folder: &str, initial: bool) -> Result<(), String> {
+        let acc = self.acc.id.clone();
+        let display = crate::util::decode_mutf7(folder);
+        self.status(format!("Sincronizando {display}…"));
+        let mb = self.select(folder)?;
+        let uv = mb.uid_validity.unwrap_or(0);
+        let mut st = store::folder_state(&self.db, &acc, folder);
+        if st.uidvalidity != uv {
+            store::clear_folder(&self.db, &acc, folder).map_err(|e| e.to_string())?;
+            st = FolderState { uidvalidity: uv, last_uid: 0 };
+        }
+        let exists = mb.exists;
+        let mut fresh = Vec::new();
+        if exists == 0 {
+            store::clear_folder(&self.db, &acc, folder).map_err(|e| e.to_string())?;
+        } else if st.last_uid == 0 {
+            // Primera vez: los N más recientes, en tandas, los nuevos primero.
+            let want = self.settings.initial_messages.max(50);
+            let from = exists.saturating_sub(want - 1).max(1);
+            let mut hi = exists;
+            while hi >= from {
+                let lo = hi.saturating_sub(CHUNK - 1).max(from);
+                self.fetch_headers(folder, &format!("{lo}:{hi}"), false)?;
+                self.emit(Event::ListChanged);
+                if lo == from {
+                    break;
+                }
+                hi = lo - 1;
+            }
+        } else {
+            fresh = self.fetch_headers(folder, &format!("{}:*", st.last_uid + 1), true)?;
+            self.refresh_flags(folder)?;
+        }
+        // Todos los no leídos, aunque sean antiguos, para que el filtro sea completo.
+        if exists > 0 {
+            let s = self.connect()?;
+            let unseen = s.uid_search("UNSEEN").map_err(imap_err)?;
+            let mut missing: Vec<u32> = unseen
+                .into_iter()
+                .filter(|u| !store::has_uid(&self.db, &acc, folder, *u))
+                .collect();
+            missing.sort_unstable_by(|a, b| b.cmp(a));
+            missing.truncate(500);
+            for chunk in missing.chunks(CHUNK as usize) {
+                let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+                self.fetch_headers(folder, &set, true)?;
+            }
+        }
+        let max_uid = store::cached_uids(&self.db, &acc, folder)
+            .map_err(|e| e.to_string())?
+            .last()
+            .map(|x| x.0)
+            .unwrap_or(0)
+            .max(st.last_uid);
+        store::set_folder_state(&self.db, &acc, folder, FolderState { uidvalidity: uv, last_uid: max_uid }, exists)
+            .map_err(|e| e.to_string())?;
+        self.emit(Event::ListChanged);
+        self.status("");
+        if !initial && !fresh.is_empty() && folder == "INBOX" && self.settings.notifications {
+            if fresh.len() == 1 {
+                crate::util::notify(&fresh[0].0, &fresh[0].1);
+            } else {
+                let body = fresh.iter().take(4).map(|(f, s)| format!("{f}: {s}")).collect::<Vec<_>>().join("\n");
+                crate::util::notify(&format!("{} correos nuevos en {}", fresh.len(), self.acc.email), &body);
+            }
+        }
+        Ok(())
+    }
+
+    /// Banderas al día y borrados detectados, solo en el rango que hay en caché.
+    fn refresh_flags(&mut self, folder: &str) -> Result<(), String> {
+        let acc = self.acc.id.clone();
+        let cached = store::cached_uids(&self.db, &acc, folder).map_err(|e| e.to_string())?;
+        let Some(min) = cached.first().map(|x| x.0) else { return Ok(()) };
+        let s = self.connect()?;
+        let fetches = s.uid_fetch(format!("{min}:*"), "(UID FLAGS)").map_err(imap_err)?;
+        let mut server: HashMap<u32, (bool, bool)> = HashMap::with_capacity(fetches.len());
+        for f in fetches.iter() {
+            if let Some(uid) = f.uid {
+                let seen = f.flags().iter().any(|x| matches!(x, Flag::Seen));
+                let flagged = f.flags().iter().any(|x| matches!(x, Flag::Flagged));
+                server.insert(uid, (seen, flagged));
+            }
+        }
+        drop(fetches);
+        let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (uid, seen, flagged) in cached {
+            match server.get(&uid) {
+                None => store::delete_uid(&tx, &acc, folder, uid).map_err(|e| e.to_string())?,
+                Some(&(s2, f2)) if s2 != seen || f2 != flagged => {
+                    store::set_flags(&tx, &acc, folder, uid, s2, f2).map_err(|e| e.to_string())?
+                }
+                _ => {}
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    fn load_older(&mut self, folder: &str) -> Result<(), String> {
+        let acc = self.acc.id.clone();
+        let mb = self.select(folder)?;
+        let cached = store::count_cached(&self.db, &acc, folder);
+        let exists = mb.exists;
+        if cached >= exists {
+            self.status("No hay mensajes más antiguos");
+            return Ok(());
+        }
+        let hi = exists - cached;
+        let lo = hi.saturating_sub(self.settings.initial_messages.max(50) - 1).max(1);
+        self.status("Cargando mensajes antiguos…");
+        let mut top = hi;
+        while top >= lo {
+            let bottom = top.saturating_sub(CHUNK - 1).max(lo);
+            self.fetch_headers(folder, &format!("{bottom}:{top}"), false)?;
+            if bottom == lo {
+                break;
+            }
+            top = bottom - 1;
+        }
+        self.emit(Event::ListChanged);
+        self.status("");
+        Ok(())
+    }
+
+    fn fetch_raw(&mut self, folder: &str, uid: u32) -> Result<Vec<u8>, String> {
+        self.ensure_selected(folder)?;
+        let s = self.session.as_mut().unwrap();
+        let fetches = s.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])").map_err(imap_err)?;
+        let raw = fetches
+            .iter()
+            .find(|f| f.uid == Some(uid))
+            .and_then(|f| f.body())
+            .map(|b| b.to_vec())
+            .ok_or_else(|| "El mensaje ya no está en el servidor".to_string())?;
+        Ok(raw)
+    }
+
+    fn open(&mut self, id: i64) -> Result<(), String> {
+        let Some(full) = store::get_full(&self.db, id) else { return Ok(()) };
+        if full.body_text.is_none() {
+            let raw = self.fetch_raw(&full.row.folder, full.row.uid)?;
+            let body = crate::mail::parse_body(&raw);
+            drop(raw);
+            let meta = body
+                .attachments
+                .iter()
+                .map(|a| format!("{}\t{}\t{}", a.name.replace(['\t', '\n'], " "), a.size, a.index))
+                .collect::<Vec<_>>()
+                .join("\n");
+            store::set_body(&self.db, id, &body.text, body.html.as_deref(), &meta).map_err(|e| e.to_string())?;
+        }
+        self.emit(Event::BodyReady { id });
+        Ok(())
+    }
+
+    fn set_flag(&mut self, id: i64, flag: Flag<'static>, on: bool) -> Result<(), String> {
+        let Some(full) = store::get_full(&self.db, id) else { return Ok(()) };
+        self.ensure_selected(&full.row.folder)?;
+        let name = match flag {
+            Flag::Seen => "\\Seen",
+            _ => "\\Flagged",
+        };
+        let op = if on { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
+        let s = self.session.as_mut().unwrap();
+        s.uid_store(full.row.uid.to_string(), format!("{op} ({name})")).map_err(imap_err)?;
+        let col = if matches!(flag, Flag::Seen) { "seen" } else { "flagged" };
+        store::set_flag_by_msgid(&self.db, &self.acc.id, &full.message_id, col, on).map_err(|e| e.to_string())?;
+        if self.acc.is_gmail() && matches!(flag, Flag::Flagged) {
+            if let Some(starred) = store::folder_by_role(&self.db, &self.acc.id, "flagged") {
+                self.background.push_back(Cmd::SyncFolder(starred));
+            }
+        }
+        Ok(())
+    }
+
+    fn move_to(&mut self, id: i64, to_role: &str) -> Result<(), String> {
+        let acc = self.acc.id.clone();
+        let Some(full) = store::get_full(&self.db, id) else { return Ok(()) };
+        let from = full.row.folder.clone();
+        let uid = full.row.uid.to_string();
+        let target = if to_role == "inbox" {
+            Some("INBOX".to_string())
+        } else if to_role == "archive" {
+            store::folder_by_role(&self.db, &acc, "archive").or_else(|| store::folder_by_role(&self.db, &acc, "all"))
+        } else {
+            store::folder_by_role(&self.db, &acc, to_role)
+        };
+        self.ensure_selected(&from)?;
+        let from_role = store::list_folders(&self.db, &acc)
+            .ok()
+            .and_then(|l| l.into_iter().find(|(n, _)| *n == from).map(|x| x.1))
+            .unwrap_or_default();
+        let s = self.session.as_mut().unwrap();
+        match target {
+            // Borrar desde la papelera o el spam: definitivo.
+            _ if to_role == "trash" && (from_role == "trash" || from_role == "junk") => {
+                s.uid_store(&uid, "+FLAGS.SILENT (\\Deleted)").map_err(imap_err)?;
+                s.uid_expunge(&uid).map_err(imap_err)?;
+            }
+            Some(t) if t == from => {}
+            Some(t) => {
+                if s.uid_mv(&uid, &t).is_err() {
+                    s.uid_copy(&uid, &t).map_err(imap_err)?;
+                    s.uid_store(&uid, "+FLAGS.SILENT (\\Deleted)").map_err(imap_err)?;
+                    s.uid_expunge(&uid).map_err(imap_err)?;
+                }
+                self.background.push_back(Cmd::SyncFolder(t));
+            }
+            None => return Err("Esta cuenta no tiene esa carpeta".into()),
+        }
+        store::delete_id(&self.db, id).map_err(|e| e.to_string())?;
+        self.emit(Event::ListChanged);
+        Ok(())
+    }
+
+    fn send(&mut self, o: &crate::mail::Outgoing) -> Result<(), String> {
+        use lettre::transport::smtp::authentication::{Credentials, Mechanism};
+        use lettre::{SmtpTransport, Transport};
+        self.status("Enviando…");
+        let msg = crate::mail::build(o)?;
+        let (secret, mechs) = match self.acc.auth {
+            AuthKind::Password => (self.secret()?, vec![Mechanism::Plain, Mechanism::Login]),
+            AuthKind::OauthGoogle => (self.access_token()?, vec![Mechanism::Xoauth2]),
+        };
+        let builder = match self.acc.smtp_security {
+            SmtpSecurity::Starttls => SmtpTransport::starttls_relay(&self.acc.smtp_host),
+            SmtpSecurity::Tls => SmtpTransport::relay(&self.acc.smtp_host),
+        }
+        .map_err(|e| e.to_string())?;
+        let mailer = builder
+            .port(self.acc.smtp_port)
+            .credentials(Credentials::new(self.acc.login().to_string(), secret))
+            .authentication(mechs)
+            .timeout(Some(Duration::from_secs(60)))
+            .build();
+        mailer.send(&msg).map_err(|e| format!("No se pudo enviar: {e}"))?;
+        if self.acc.save_sent_copy {
+            if let Some(sent) = store::folder_by_role(&self.db, &self.acc.id, "sent") {
+                let bytes = msg.formatted();
+                let s = self.connect()?;
+                s.append(&sent, &bytes).flag(Flag::Seen).finish().map_err(imap_err)?;
+            }
+        }
+        self.status("Mensaje enviado");
+        Ok(())
+    }
+
+    fn search(&mut self, query: &str, seq: u64) -> Result<(), String> {
+        let acc = self.acc.id.clone();
+        let (folder, criteria) = if self.acc.is_gmail() {
+            let all = store::folder_by_role(&self.db, &acc, "all").unwrap_or_else(|| "INBOX".into());
+            (all, format!("X-GM-RAW {}", quote(query)))
+        } else {
+            ("INBOX".to_string(), format!("TEXT {}", quote(query)))
+        };
+        let criteria = if query.is_ascii() { criteria } else { format!("CHARSET UTF-8 {criteria}") };
+        self.status("Buscando en el servidor…");
+        self.select(&folder)?;
+        let s = self.session.as_mut().unwrap();
+        let found: HashSet<u32> = s.uid_search(&criteria).map_err(imap_err)?;
+        let mut uids: Vec<u32> = found.into_iter().collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.truncate(150);
+        let missing: Vec<u32> = uids.iter().copied().filter(|u| !store::has_uid(&self.db, &acc, &folder, *u)).collect();
+        for chunk in missing.chunks(CHUNK as usize) {
+            let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+            self.fetch_headers(&folder, &set, true)?;
+        }
+        let ids = uids.iter().filter_map(|u| store::find_id(&self.db, &acc, &folder, *u)).collect();
+        self.emit(Event::SearchResults { seq, ids });
+        self.status("");
+        Ok(())
+    }
+
+    fn save_attachment(&mut self, id: i64, index: usize, path: &str) -> Result<(), String> {
+        let Some(full) = store::get_full(&self.db, id) else { return Ok(()) };
+        self.status("Descargando adjunto…");
+        let raw = self.fetch_raw(&full.row.folder, full.row.uid)?;
+        let bytes = crate::mail::attachment_bytes(&raw, index).ok_or("Adjunto no encontrado")?;
+        drop(raw);
+        std::fs::write(path, bytes).map_err(|e| format!("No se pudo guardar: {e}"))?;
+        self.status(format!("Guardado en {path}"));
+        Ok(())
+    }
+}

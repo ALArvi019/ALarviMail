@@ -1,0 +1,210 @@
+import { Theme } from "theme.slint";
+
+export component Icon inherits Path {
+    in property <string> d;
+    in property <color> tint: Theme.text-2;
+    in property <length> size: 20px;
+    commands: d;
+    fill: tint;
+    stroke-width: 0;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    width: size;
+    height: size;
+}
+
+// Botón redondo con icono y fondo al pasar el ratón.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: Theme.text-2;
+    in property <length> icon-size: 20px;
+    in property <string> tooltip;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 36px;
+    height: 36px;
+    border-radius: self.width / 2;
+    background: ta.has-hover && enabled ? Theme.hover : transparent;
+    opacity: enabled ? 1 : 0.4;
+    Icon {
+        d: root.icon;
+        tint: root.tint;
+        size: root.icon-size;
+    }
+    ta := TouchArea {
+        mouse-cursor: enabled ? pointer : default;
+        clicked => {
+            if (enabled) {
+                root.clicked();
+            }
+        }
+    }
+    if ta.has-hover && tooltip != "": Rectangle {
+        y: parent.height + 4px;
+        x: (parent.width - self.width) / 2;
+        width: tip.preferred-width + 16px;
+        height: 24px;
+        border-radius: 4px;
+        background: Theme.dark ? #e3e3e3 : #3c4043;
+        tip := Text {
+            text: root.tooltip;
+            color: Theme.dark ? #1f1f1f : #ffffff;
+            font-size: 12px;
+        }
+    }
+}
+
+// Botón con forma de píldora: primario (relleno) o con borde.
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 36px;
+    min-width: lay.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: 18px;
+    background: primary ? (ta.has-hover ? Theme.accent.darker(10%) : Theme.accent) : (ta.has-hover ? Theme.hover : transparent);
+    border-width: primary ? 0 : 1px;
+    border-color: Theme.divider;
+    opacity: enabled ? 1 : 0.5;
+    lay := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": Icon {
+            y: (parent.height - self.height) / 2;
+            d: root.icon;
+            size: 18px;
+            tint: root.primary ? Theme.on-accent : Theme.text-2;
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: root.primary ? Theme.on-accent : Theme.text;
+            font-weight: 600;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: enabled ? pointer : default;
+        clicked => {
+            if (enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Campo de texto de una línea.
+export component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> text;
+    in property <bool> password: false;
+    in property <bool> read-only: false;
+    callback edited(string);
+    callback accepted(string);
+    public function focus-input() {
+        inp.focus();
+    }
+    height: 52px;
+    VerticalLayout {
+        spacing: 4px;
+        if root.label != "": Text {
+            text: root.label;
+            color: Theme.text-2;
+            font-size: 12px;
+        }
+        Rectangle {
+            height: 32px;
+            border-radius: 6px;
+            background: inp.has-focus ? Theme.input-bg-focus : Theme.input-bg;
+            border-width: 1px;
+            border-color: inp.has-focus ? Theme.accent : transparent;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                inp := TextInput {
+                    text <=> root.text;
+                    vertical-alignment: center;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    input-type: root.password ? InputType.password : InputType.text;
+                    read-only: root.read-only;
+                    single-line: true;
+                    edited => {
+                        root.edited(self.text);
+                    }
+                    accepted => {
+                        root.accepted(self.text);
+                    }
+                }
+            }
+            if inp.text == "" && root.placeholder != "": Text {
+                x: 10px;
+                text: root.placeholder;
+                color: Theme.text-3;
+                vertical-alignment: center;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+// Opción seleccionable en forma de chip.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> active: false;
+    callback clicked;
+    height: 32px;
+    width: lay.preferred-width;
+    border-radius: 8px;
+    background: active ? Theme.nav-selected : (ta.has-hover ? Theme.hover : transparent);
+    border-width: active ? 0 : 1px;
+    border-color: Theme.divider;
+    lay := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        if root.icon != "": Icon {
+            y: (parent.height - self.height) / 2;
+            d: root.icon;
+            size: 18px;
+            tint: root.active ? Theme.on-nav-selected : Theme.text-2;
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: root.active ? Theme.on-nav-selected : Theme.text;
+            font-size: 13px;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Avatar redondo con la inicial del remitente.
+export component Avatar inherits Rectangle {
+    in property <string> name;
+    in property <color> tone: #1a73e8;
+    in property <length> size: 40px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: tone;
+    Text {
+        text: root.name;
+        color: white;
+        font-size: root.size * 0.45;
+        font-weight: 600;
+    }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ALarviMail
+GenericName=Cliente de correo
+Comment=Correo ligero con estilo Gmail
+Exec=alarvimail %U
+Icon=mail-client
+Terminal=false
+Categories=Network;Email;
+MimeType=x-scheme-handler/mailto;
+StartupWMClass=alarvimail

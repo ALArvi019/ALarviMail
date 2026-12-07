@@ -1,0 +1,29 @@
+// Colores de los temas claro y oscuro, inspirados en Gmail.
+export global Theme {
+    in-out property <bool> dark: false;
+
+    out property <color> bg: dark ? #131314 : #f6f8fc;
+    out property <color> surface: dark ? #1f1f1f : #ffffff;
+    out property <color> row-read: dark ? #1a1a1b : #f2f6fc;
+    out property <color> row-unread: dark ? #262628 : #ffffff;
+    out property <color> row-selected: dark ? #2b3a4d : #c2dbff;
+    out property <color> text: dark ? #e3e3e3 : #1f1f1f;
+    out property <color> text-2: dark ? #a8abb0 : #5f6368;
+    out property <color> text-3: dark ? #7c7f84 : #80868b;
+    out property <color> accent: dark ? #a8c7fa : #0b57d0;
+    out property <color> on-accent: dark ? #062e6f : #ffffff;
+    out property <color> compose: dark ? #004a77 : #c2e7ff;
+    out property <color> on-compose: dark ? #c2e7ff : #001d35;
+    out property <color> nav-selected: dark ? #004a77 : #d3e3fd;
+    out property <color> on-nav-selected: dark ? #c2e7ff : #041e49;
+    out property <color> hover: dark ? #ffffff14 : #1f1f1f0f;
+    out property <color> divider: dark ? #3c4043 : #e1e3e7;
+    out property <color> input-bg: dark ? #2d2e30 : #e9eef6;
+    out property <color> input-bg-focus: dark ? #3c3d40 : #ffffff;
+    out property <color> star: #f4b400;
+    out property <color> danger: dark ? #f28b82 : #d93025;
+    out property <color> chip: dark ? #2d2e30 : #eef2f8;
+    out property <color> shadow: dark ? #00000099 : #00000040;
+    out property <color> scrim: dark ? #000000a0 : #00000060;
+    out property <color> compose-header: dark ? #2d2e30 : #f2f6fc;
+}

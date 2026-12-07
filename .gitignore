@@ -1,0 +1,6 @@
+/target
+*.sqlite3*
+config.toml
+secrets.toml
+*.eml
+.env
