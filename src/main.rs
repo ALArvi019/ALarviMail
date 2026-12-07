@@ -3237,28 +3237,36 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     ui.show()?;
     // Tamaño de la interfaz sobre la escala del sistema. La antigua escala
-    // fija se pasa a este ajuste relativo. Va en cuanto arranca el bucle de
-    // eventos: la ventana se crea ahí y pone antes la escala del sistema.
-    slint::Timer::single_shot(Duration::from_millis(0), || {
-        with(|s| {
-            let ui = s.ui();
-            s.base_scale = ui.window().scale_factor();
-            s.zoom = s
-                .cfg
-                .zoom
-                .unwrap_or_else(|| s.cfg.scale.map(|sc| ((sc / s.base_scale - 1.0) * 100.0 / 5.0).round() as i32 * 5).unwrap_or(0))
-                .clamp(-50, 100);
-            ui.set_zoom(s.zoom);
-            if s.zoom != 0 {
-                s.apply_zoom();
-            }
-        });
+    // fija se pasa a este ajuste relativo. Se aplica con el primer evento de
+    // la ventana, más abajo.
+    with(|s| {
+        let ui = s.ui();
+        s.zoom = s
+            .cfg
+            .zoom
+            .unwrap_or_else(|| s.cfg.scale.map(|sc| ((sc - 1.0) * 100.0 / 5.0).round() as i32 * 5).unwrap_or(0))
+            .clamp(-50, 100);
+        ui.set_zoom(s.zoom);
     });
     // Si el sistema cambia de escala (otra pantalla, otros ajustes), se vuelve
     // a aplicar el tamaño del usuario encima.
     {
         use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
         ui.window().on_winit_window_event(|_, ev| {
+            // Con el primer evento la ventana ya existe y tiene la escala del
+            // sistema: es el momento de poner encima la del usuario. Antes, la
+            // creación de la ventana la pisaba.
+            static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+            if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                slint::Timer::single_shot(Duration::from_millis(0), || {
+                    with(|s| {
+                        s.base_scale = s.ui().window().scale_factor();
+                        if s.zoom != 0 {
+                            s.apply_zoom();
+                        }
+                    });
+                });
+            }
             if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = ev {
                 let sf = *scale_factor as f32;
                 slint::Timer::single_shot(Duration::from_millis(0), move || {
