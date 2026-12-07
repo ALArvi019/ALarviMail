@@ -94,6 +94,9 @@ export component ComposeWindow inherits Window {
     in property <bool> drop-hover;
 
     callback send();
+    // Programar: 0 en una hora, 1 mañana a las 8, 2 el lunes a las 8.
+    callback schedule(int);
+    in-out property <bool> show-schedule: false;
     callback cancel-send();
     callback discard();
     callback attach();
@@ -286,6 +289,30 @@ export component ComposeWindow inherits Window {
             Divider { }
         }
 
+        if root.show-schedule: Rectangle {
+            vertical-stretch: 0;
+            background: Theme.chip;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 16px;
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: "Enviar";
+                    color: Theme.text-2;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                for opt[i] in ["dentro de una hora", "mañana a las 8:00", "el lunes a las 8:00"]: Chip {
+                    text: opt;
+                    clicked => {
+                        root.show-schedule = false;
+                        root.schedule(i);
+                    }
+                }
+            }
+        }
+
         // Asistente de escritura
         if root.show-ai: Rectangle {
             vertical-stretch: 0;
@@ -454,6 +481,15 @@ export component ComposeWindow inherits Window {
                 tooltip-above: true;
                 clicked => {
                     root.attach();
+                }
+            }
+            if root.c-countdown <= 0: IconButton {
+                icon: Icons.schedule;
+                tint: root.show-schedule ? Theme.accent : Theme.text-2;
+                tooltip: "Programar envío";
+                tooltip-above: true;
+                clicked => {
+                    root.show-schedule = !root.show-schedule;
                 }
             }
             if root.ai-available: IconButton {

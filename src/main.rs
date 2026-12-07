@@ -57,6 +57,27 @@ fn list_label(l: &config::RecipientList) -> SharedString {
     if more > 0 { format!("{}: {shown} y {more} más", l.name) } else { format!("{}: {shown}", l.name) }.into()
 }
 
+/// Hora de envío de las opciones de programar: en una hora, mañana a las 8
+/// o el lunes a las 8, en hora local.
+fn schedule_time(opt: i32) -> i64 {
+    use chrono::{Datelike, Duration as D, Local, TimeZone, Weekday};
+    let now = Local::now();
+    let at8 = |d: chrono::NaiveDate| {
+        Local.from_local_datetime(&d.and_hms_opt(8, 0, 0).unwrap()).earliest().map(|t| t.timestamp()).unwrap_or(0)
+    };
+    match opt {
+        1 => at8(now.date_naive() + D::days(1)),
+        2 => {
+            let mut d = now.date_naive() + D::days(1);
+            while d.weekday() != Weekday::Mon {
+                d += D::days(1);
+            }
+            at8(d)
+        }
+        _ => now.timestamp() + 3600,
+    }
+}
+
 /// Añade a una lista de direcciones las de `extra` que aún no estén.
 fn merge_addresses(current: &str, extra: &str) -> String {
     let mut out: Vec<String> = current.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
@@ -123,6 +144,9 @@ struct State {
     /// Mensajes marcados para acciones en lote, y el último clic para Mayús.
     checked: Vec<i64>,
     anchor: Option<i64>,
+    /// Bandeja de salida: comprobación periódica y envíos en marcha.
+    outbox_timer: Option<slint::Timer>,
+    in_flight: std::collections::HashSet<i64>,
     /// Mensajes pendientes de confirmar su borrado definitivo.
     pending_delete: Vec<i64>,
     /// Por cuenta: última sincronización correcta y si la última vez falló.
@@ -538,6 +562,56 @@ impl State {
         }
     }
 
+    // Bandeja de salida
+
+    fn refresh_outbox(&self) {
+        let items: Vec<OutboxItem> = store::outbox_list(&self.db)
+            .into_iter()
+            .map(|q| {
+                let o: mail::Outgoing = serde_json::from_str(&q.payload).unwrap_or_default();
+                let when = if self.in_flight.contains(&q.id) {
+                    "Enviando…".to_string()
+                } else if q.error.is_empty() {
+                    format!("Se enviará el {}", util::long_date(q.due))
+                } else {
+                    format!("Reintento el {}", util::long_date(q.due))
+                };
+                OutboxItem { id: q.id as i32, subject: o.subject.into(), to: o.to.into(), when: when.into(), error: q.error.into() }
+            })
+            .collect();
+        self.ui().set_outbox(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Manda lo que ya toca enviar.
+    fn process_outbox(&mut self) {
+        let now = chrono::Utc::now().timestamp();
+        for q in store::outbox_list(&self.db) {
+            if q.due > now || self.in_flight.contains(&q.id) || !self.workers.contains_key(&q.account) {
+                continue;
+            }
+            let Ok(msg) = serde_json::from_str::<mail::Outgoing>(&q.payload) else {
+                let _ = store::outbox_retry(&self.db, q.id, now + 86_400 * 365, "No se pudo leer el mensaje guardado");
+                continue;
+            };
+            self.in_flight.insert(q.id);
+            self.send_to(&q.account, Cmd::SendQueued { outbox_id: q.id, msg: Box::new(msg) });
+        }
+        self.refresh_outbox();
+    }
+
+    /// Guarda el mensaje de la ventana de redactar en la bandeja de salida.
+    fn queue_current(&mut self, due: i64) -> Result<(), String> {
+        let o = self.outgoing()?;
+        mail::build(&o)?;
+        let acc = self.sender().map(|s| s.0.id).ok_or("sin cuenta")?;
+        let payload = serde_json::to_string(&o).map_err(|e| e.to_string())?;
+        store::outbox_add(&self.db, &acc, due, &payload).map_err(|e| e.to_string())?;
+        // Lo programado ya no es borrador: se descarta el del servidor si lo había.
+        self.close_compose(false);
+        self.refresh_outbox();
+        Ok(())
+    }
+
     /// Mensajes a los que afecta una acción: los marcados o el abierto.
     fn targets(&self) -> Vec<i64> {
         if self.checked.is_empty() {
@@ -937,6 +1011,16 @@ impl State {
         }
         cw.on_discard(|| {
             with(|s| s.close_compose(false));
+        });
+        cw.on_schedule(|opt| {
+            with(|s| {
+                let due = schedule_time(opt);
+                if let Err(e) = s.queue_current(due) {
+                    if let Some(cw) = s.cwh() {
+                        cw.set_c_error(e.into());
+                    }
+                }
+            });
         });
         cw.on_cancel_send(|| {
             with(|s| s.cancel_send());
@@ -1567,6 +1651,20 @@ impl State {
                 }
                 self.refresh_list();
             }
+            Event::QueuedSent { outbox_id, error } => {
+                self.in_flight.remove(&outbox_id);
+                match error {
+                    None => {
+                        let _ = store::outbox_remove(&self.db, outbox_id);
+                    }
+                    Some(e) => {
+                        let tries = store::outbox_list(&self.db).into_iter().find(|q| q.id == outbox_id).map(|q| q.tries).unwrap_or(0);
+                        let wait = (60_i64 << tries.min(6)).min(3600);
+                        let _ = store::outbox_retry(&self.db, outbox_id, chrono::Utc::now().timestamp() + wait, &e);
+                    }
+                }
+                self.refresh_outbox();
+            }
             Event::DraftSaved { error } => match error {
                 None => {
                     self.statuses.insert("borrador".into(), String::new());
@@ -1577,7 +1675,11 @@ impl State {
             Event::Sent { error, .. } => match error {
                 None => self.close_compose(false),
                 Some(e) => {
-                    if let Some(cw) = &self.cw {
+                    // Sin conexión: a la bandeja de salida, que reintenta sola.
+                    let offline = ["onnect", "timed out", "esolv", "etwork", "Sin conexión", "unreachable"].iter().any(|k| e.contains(k));
+                    if offline && self.queue_current(chrono::Utc::now().timestamp() + 60).is_ok() {
+                        ui.set_error("Sin conexión: el correo queda en la bandeja de salida y se enviará en cuanto se pueda.".into());
+                    } else if let Some(cw) = &self.cw {
                         cw.set_c_sending(false);
                         cw.set_c_error(e.into());
                     }
@@ -1698,6 +1800,8 @@ fn main() -> Result<(), slint::PlatformError> {
         checked: Vec::new(),
         anchor: None,
         pending_delete: Vec::new(),
+        outbox_timer: None,
+        in_flight: std::collections::HashSet::new(),
         synced: HashMap::new(),
         send_timer: None,
         send_left: 0,
@@ -1893,6 +1997,42 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.on_row_clicked(|id, shift, ctrl| {
         with(|s| s.row_clicked(id as i64, shift, ctrl));
+    });
+    ui.on_outbox_send_now(|id| {
+        with(|s| {
+            let _ = store::outbox_set_due(&s.db, id as i64, 0);
+            s.process_outbox();
+        });
+    });
+    ui.on_outbox_cancel(|id| {
+        with(|s| {
+            let id = id as i64;
+            if s.in_flight.contains(&id) {
+                return;
+            }
+            let Some(q) = store::outbox_list(&s.db).into_iter().find(|q| q.id == id) else { return };
+            let _ = store::outbox_remove(&s.db, id);
+            s.refresh_outbox();
+            s.ui().set_outbox_open(false);
+            if let Ok(o) = serde_json::from_str::<mail::Outgoing>(&q.payload) {
+                let ctx = ComposeCtx {
+                    in_reply_to: o.in_reply_to.clone(),
+                    references: o.references.clone(),
+                    quoted_html: o.quoted_html.clone(),
+                    quoted_text: o.quoted_text.clone(),
+                    attachments: o.attachments.clone(),
+                    draft_id: None,
+                };
+                s.open_compose(&q.account, "Mensaje nuevo", &o.to, &o.cc, &o.subject, &o.body, ctx);
+                if let Some(cw) = s.cwh() {
+                    if !o.bcc.is_empty() {
+                        cw.set_c_bcc(o.bcc.into());
+                        cw.set_c_show_cc(true);
+                    }
+                    cw.set_c_signature(!o.signature_html.is_empty());
+                }
+            }
+        });
     });
     ui.on_confirm_accept(|| {
         with(|s| {
@@ -2155,7 +2295,17 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+    with(|s| s.refresh_outbox());
     if !offline {
+        // La bandeja de salida se mira al arrancar y cada 30 segundos.
+        let t = slint::Timer::default();
+        t.start(slint::TimerMode::Repeated, Duration::from_secs(30), || {
+            with(|s| s.process_outbox());
+        });
+        with(|s| s.outbox_timer = Some(t));
+        slint::Timer::single_shot(Duration::from_secs(8), || {
+            with(|s| s.process_outbox());
+        });
         instance::listen(|msg| {
             let _ = slint::invoke_from_event_loop(move || {
                 with(|s| s.remote(&msg));

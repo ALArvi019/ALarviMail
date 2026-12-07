@@ -28,6 +28,14 @@ export struct NavItem {
     is-label: bool,
 }
 
+export struct OutboxItem {
+    id: int,
+    subject: string,
+    to: string,
+    when: string,
+    error: string,
+}
+
 export struct FilterChip {
     label: string,
     token: string,
@@ -383,6 +391,11 @@ export component AppWindow inherits Window {
     in property <bool> r-in-inbox;
     in property <bool> r-in-trash;
     in property <bool> r-is-draft;
+    // Bandeja de salida: programados y pendientes de conexión.
+    in property <[OutboxItem]> outbox;
+    in-out property <bool> outbox-open;
+    callback outbox-send-now(int);
+    callback outbox-cancel(int);
     // Aspecto de la lista: panel de lectura al lado y filas compactas.
     in property <bool> pane: true;
     in property <bool> compact: false;
@@ -701,6 +714,40 @@ export component AppWindow inherits Window {
                         }
                     }
                   }
+                }
+                if root.outbox.length > 0: Rectangle {
+                    height: 32px;
+                    border-radius: 16px;
+                    background: ob-ta.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 16px;
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            d: Icons.outbox;
+                            size: 18px;
+                        }
+                        Text {
+                            text: "Bandeja de salida";
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: root.outbox.length;
+                            color: Theme.text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ob-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.outbox-open = true;
+                        }
+                    }
                 }
                 HorizontalLayout {
                     height: 44px;
@@ -1647,6 +1694,72 @@ export component AppWindow inherits Window {
                     root.confirm-open = false;
                     keys.focus();
                     root.confirm-accept();
+                }
+            }
+        }
+    }
+
+    // Bandeja de salida
+    if root.outbox-open: Dialog {
+        title: "Bandeja de salida";
+        panel-width: 560px;
+        close => {
+            root.outbox-open = false;
+            keys.focus();
+        }
+        if root.outbox.length == 0: Text {
+            text: "No queda nada por enviar.";
+            color: Theme.text-2;
+        }
+        for o in root.outbox: Rectangle {
+            border-radius: 8px;
+            background: Theme.chip;
+            height: ob-lay.preferred-height;
+            ob-lay := HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: o.subject == "" ? "(sin asunto)" : o.subject;
+                        color: Theme.text;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Para " + o.to;
+                        color: Theme.text-2;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: o.when;
+                        color: Theme.text-2;
+                        font-size: 12px;
+                    }
+                    if o.error != "": Text {
+                        text: o.error;
+                        color: Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.send;
+                    tooltip: "Enviar ahora";
+                    clicked => {
+                        root.outbox-send-now(o.id);
+                    }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.edit;
+                    tooltip: "Cancelar el envío y editarlo";
+                    clicked => {
+                        root.outbox-cancel(o.id);
+                    }
                 }
             }
         }

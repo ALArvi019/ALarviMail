@@ -28,6 +28,13 @@ fn init(c: Connection) -> rusqlite::Result<Connection> {
          PRAGMA temp_store=FILE;
          PRAGMA mmap_size=0;
          PRAGMA foreign_keys=OFF;
+         CREATE TABLE IF NOT EXISTS outbox(
+            id INTEGER PRIMARY KEY,
+            account TEXT NOT NULL,
+            due INTEGER NOT NULL,
+            payload TEXT NOT NULL,
+            error TEXT NOT NULL DEFAULT '',
+            tries INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS folders(
             account TEXT NOT NULL,
             name TEXT NOT NULL,
@@ -724,6 +731,49 @@ pub fn prune_bodies(c: &Connection, max_bytes: u64) -> rusqlite::Result<usize> {
     }
     tx.commit()?;
     Ok(drop.len())
+}
+
+/// Bandeja de salida: envíos programados y los que esperan a tener conexión.
+#[derive(Debug, Clone)]
+pub struct Queued {
+    pub id: i64,
+    pub account: String,
+    pub due: i64,
+    pub payload: String,
+    pub error: String,
+    pub tries: i64,
+}
+
+pub fn outbox_add(c: &Connection, account: &str, due: i64, payload: &str) -> rusqlite::Result<i64> {
+    c.execute("INSERT INTO outbox(account, due, payload) VALUES (?1, ?2, ?3)", params![account, due, payload])?;
+    Ok(c.last_insert_rowid())
+}
+
+pub fn outbox_list(c: &Connection) -> Vec<Queued> {
+    let Ok(mut st) = c.prepare_cached("SELECT id, account, due, payload, error, tries FROM outbox ORDER BY due") else {
+        return vec![];
+    };
+    st.query_map([], |r| {
+        Ok(Queued { id: r.get(0)?, account: r.get(1)?, due: r.get(2)?, payload: r.get(3)?, error: r.get(4)?, tries: r.get(5)? })
+    })
+    .map(|it| it.filter_map(|x| x.ok()).collect())
+    .unwrap_or_default()
+}
+
+pub fn outbox_remove(c: &Connection, id: i64) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM outbox WHERE id=?1", params![id])?;
+    Ok(())
+}
+
+/// Reintento más tarde, guardando el motivo del fallo.
+pub fn outbox_retry(c: &Connection, id: i64, due: i64, error: &str) -> rusqlite::Result<()> {
+    c.execute("UPDATE outbox SET due=?2, error=?3, tries=tries+1 WHERE id=?1", params![id, due, error])?;
+    Ok(())
+}
+
+pub fn outbox_set_due(c: &Connection, id: i64, due: i64) -> rusqlite::Result<()> {
+    c.execute("UPDATE outbox SET due=?2 WHERE id=?1", params![id, due])?;
+    Ok(())
 }
 
 pub fn forget_account(c: &Connection, account: &str) -> rusqlite::Result<()> {

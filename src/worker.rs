@@ -28,6 +28,8 @@ pub enum Cmd {
     Send(Box<crate::mail::Outgoing>),
     /// Guarda un borrador en el servidor, sustituyendo al anterior si lo hay.
     SaveDraft { msg: Box<crate::mail::Outgoing>, replace: Option<i64> },
+    /// Envío de la bandeja de salida (programado o pendiente de conexión).
+    SendQueued { outbox_id: i64, msg: Box<crate::mail::Outgoing> },
     Search { query: String, seq: u64 },
     SaveAttachment { id: i64, index: usize, path: String },
     Authorize,
@@ -45,6 +47,7 @@ pub enum Event {
     BodyReady { id: i64 },
     Sent { error: Option<String> },
     DraftSaved { error: Option<String> },
+    QueuedSent { outbox_id: i64, error: Option<String> },
     SearchResults { seq: u64, ids: Vec<i64> },
     Authorized { error: Option<String> },
 }
@@ -362,6 +365,17 @@ impl Worker {
                 let r = self.send(&o);
                 let ok = r.is_ok();
                 self.emit(Event::Sent { error: r.err() });
+                if ok {
+                    if let Some(sent) = store::folder_by_role(&self.db, &acc, "sent") {
+                        self.background.push_back(Cmd::SyncFolder(sent));
+                    }
+                }
+            }
+            Cmd::SendQueued { outbox_id, msg } => {
+                let r = self.send(&msg);
+                let ok = r.is_ok();
+                self.status("");
+                self.emit(Event::QueuedSent { outbox_id, error: r.err() });
                 if ok {
                     if let Some(sent) = store::folder_by_role(&self.db, &acc, "sent") {
                         self.background.push_back(Cmd::SyncFolder(sent));
