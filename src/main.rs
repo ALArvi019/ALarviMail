@@ -3,6 +3,7 @@
 mod config;
 mod mail;
 mod oauth;
+mod rich;
 mod secrets;
 mod store;
 mod util;
@@ -43,6 +44,26 @@ fn tone_for(s: &str) -> slint::Color {
     parse_color(TONES[(h % TONES.len() as u32) as usize])
 }
 
+/// Añade a una lista de direcciones las de `extra` que aún no estén.
+fn merge_addresses(current: &str, extra: &str) -> String {
+    let mut out: Vec<String> = current.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    let have = |out: &Vec<String>, a: &str| out.iter().any(|o| o.to_lowercase().contains(&a.to_lowercase()));
+    for (name, addr) in util::parse_addresses(extra) {
+        if !have(&out, &addr) {
+            out.push(if name.is_empty() { addr } else { format!("{name} <{addr}>") });
+        }
+    }
+    if out.is_empty() { String::new() } else { format!("{}, ", out.join(", ")) }
+}
+
+/// Markdown de `rich` a texto con estilos. Si Slint no lo acepta, texto plano.
+fn styled(md: &str, plain: &str) -> slint::StyledText {
+    slint::StyledText::from_markdown(md).unwrap_or_else(|_| {
+        let t: String = plain.chars().take(MAX_BODY_CHARS).collect();
+        slint::StyledText::from_plain_text(&t)
+    })
+}
+
 fn initial_of(name: &str) -> String {
     name.chars()
         .find(|c| c.is_alphanumeric())
@@ -79,6 +100,13 @@ struct State {
     compose: ComposeCtx,
     statuses: HashMap<String, String>,
     form_account: Option<String>,
+    /// Traducción del mensaje abierto y si se está mostrando.
+    translation: Option<(i64, String)>,
+    show_translation: bool,
+    /// Ventana de redacción, solo mientras está abierta.
+    cw: Option<ComposeWindow>,
+    /// Texto anterior al último cambio de la IA, para deshacerlo.
+    ai_undo: Option<String>,
 }
 
 thread_local! {
@@ -92,6 +120,51 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 impl State {
     fn ui(&self) -> AppWindow {
         self.ui.upgrade().expect("ventana")
+    }
+
+    /// Alterna entre el original y la traducción del mensaje abierto. La
+    /// traducción la hace el comando externo de `translate_command`, en un hilo.
+    fn translate(&mut self) {
+        let Some(id) = self.selected else { return };
+        if self.show_translation {
+            self.show_translation = false;
+            self.show_message(id);
+            return;
+        }
+        if matches!(&self.translation, Some((tid, _)) if *tid == id) {
+            self.show_translation = true;
+            self.show_message(id);
+            return;
+        }
+        let Some(cmd) = self.cfg.ai_command.clone().filter(|c| !c.trim().is_empty()) else { return };
+        let Some(text) = store::get_full(&self.db, id).and_then(|f| f.body_text) else { return };
+        let text: String = text.chars().take(MAX_BODY_CHARS).collect();
+        let text = format!(
+            "Traduce al {} el correo que va al final. Si ya está en ese idioma, devuélvelo tal cual. Responde solo con la traducción, sin comentarios ni comillas, conservando párrafos, listas y enlaces.\n\nCorreo:\n{text}",
+            self.cfg.translate_to
+        );
+        self.ui().set_r_translating(true);
+        std::thread::spawn(move || {
+            let result = util::run_filter(&cmd, &text);
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|s| {
+                    if s.selected != Some(id) {
+                        return;
+                    }
+                    let ui = s.ui();
+                    ui.set_r_translating(false);
+                    match result {
+                        Ok(t) if !t.trim().is_empty() => {
+                            s.translation = Some((id, t));
+                            s.show_translation = true;
+                            s.show_message(id);
+                        }
+                        Ok(_) => ui.set_error("La traducción ha llegado vacía".into()),
+                        Err(e) => ui.set_error(format!("No se pudo traducir: {e}").into()),
+                    }
+                });
+            });
+        });
     }
 
     fn account_ids(&self) -> Vec<String> {
@@ -130,6 +203,14 @@ impl State {
         worker::spawn(acc, settings, rx, self.sink.clone());
     }
 
+    fn is_dark(&self) -> bool {
+        match self.cfg.theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => system_prefers_dark(),
+        }
+    }
+
     fn apply_theme(&self) {
         let dark = match self.cfg.theme.as_str() {
             "dark" => true,
@@ -139,6 +220,9 @@ impl State {
         let ui = self.ui();
         ui.set_theme_mode(self.cfg.theme.clone().into());
         ui.invoke_apply_theme(dark);
+        if let Some(cw) = &self.cw {
+            cw.invoke_apply_theme(dark);
+        }
     }
 
     fn refresh_accounts(&self) {
@@ -154,10 +238,13 @@ impl State {
             })
             .collect();
         ui.set_has_accounts(!items.is_empty());
+        ui.set_can_translate(self.cfg.ai_enabled());
         ui.set_accounts(ModelRc::new(VecModel::from(items)));
         ui.set_current_account(self.account.clone().into());
-        let from: Vec<SharedString> = self.cfg.accounts.iter().map(|a| a.email.clone().into()).collect();
-        ui.set_from_options(ModelRc::new(VecModel::from(from)));
+        let lists: Vec<SharedString> = self.cfg.recipient_lists.iter().map(|l| l.name.clone().into()).collect();
+        ui.set_recipient_lists(ModelRc::new(VecModel::from(lists)));
+        ui.set_ai_available(self.cfg.ai_enabled());
+        ui.set_ai_style(self.cfg.ai_style.clone().into());
     }
 
     fn refresh_nav(&self) {
@@ -345,6 +432,10 @@ impl State {
             return;
         };
         let ui = self.ui();
+        if self.selected != Some(id) {
+            self.show_translation = false;
+            ui.set_r_translating(false);
+        }
         self.selected = Some(id);
         ui.set_selected_id(id as i32);
         ui.set_reading(true);
@@ -367,12 +458,17 @@ impl State {
         ui.set_r_in_trash(role == "trash" || role == "junk");
         match &full.body_text {
             Some(text) => {
-                let mut t = text.clone();
-                if t.chars().count() > MAX_BODY_CHARS {
-                    t = t.chars().take(MAX_BODY_CHARS).collect();
-                    t.push_str("\n\n[Mensaje recortado. Ábrelo en el navegador para verlo entero.]");
-                }
-                ui.set_r_body(t.into());
+                let translated = match &self.translation {
+                    Some((tid, t)) if self.show_translation && *tid == id => Some(t.as_str()),
+                    _ => None,
+                };
+                let md = match (translated, &full.body_html) {
+                    (Some(t), _) => rich::from_plain(t, MAX_BODY_CHARS),
+                    (None, Some(html)) => rich::from_html(html, MAX_BODY_CHARS),
+                    (None, None) => rich::from_plain(text, MAX_BODY_CHARS),
+                };
+                ui.set_r_body(styled(&md, translated.unwrap_or(text)));
+                ui.set_r_translated(translated.is_some());
                 ui.set_r_loading(false);
                 ui.set_r_has_html(full.body_html.is_some());
                 let links = full.body_html.as_deref().map(|h| util::extract_links(h, 60)).unwrap_or_default();
@@ -394,7 +490,8 @@ impl State {
                 ui.set_r_attachments(ModelRc::new(VecModel::from(atts)));
             }
             None => {
-                ui.set_r_body(full.row.snippet.clone().into());
+                ui.set_r_body(slint::StyledText::from_plain_text(&full.row.snippet));
+                ui.set_r_translated(false);
                 ui.set_r_loading(true);
                 ui.set_r_has_html(false);
                 ui.set_r_links(ModelRc::default());
@@ -482,7 +579,7 @@ impl State {
     }
 
     fn update_signature_preview(&self) {
-        let ui = self.ui();
+        let Some(ui) = self.cwh() else { return };
         let idx = ui.get_c_from().max(0) as usize;
         let preview = self
             .cfg
@@ -498,7 +595,7 @@ impl State {
             self.ui().set_error("Añade una cuenta antes de escribir".into());
             return;
         }
-        let ui = self.ui();
+        let ui = self.ensure_compose();
         let acc = if account.is_empty() {
             if self.account.is_empty() { self.cfg.accounts[0].id.clone() } else { self.account.clone() }
         } else {
@@ -516,10 +613,221 @@ impl State {
         ui.set_c_error("".into());
         ui.set_c_sending(false);
         ui.set_c_suggestions(ModelRc::default());
+        ui.set_c_show_signature(false);
+        ui.set_show_groups(false);
+        ui.set_show_ai(false);
+        ui.set_ai_prompt("".into());
+        ui.set_ai_busy(false);
+        ui.set_ai_can_undo(false);
+        self.ai_undo = None;
         self.compose = ctx;
         self.refresh_compose_attachments();
         self.update_signature_preview();
-        ui.set_compose_open(true);
+        let first = !ui.window().is_visible();
+        let _ = ui.show();
+        if first {
+            ui.window().set_size(slint::LogicalSize::new(680.0, 720.0));
+        }
+        ui.invoke_focus_start();
+    }
+
+    fn cwh(&self) -> Option<ComposeWindow> {
+        self.cw.as_ref().map(|c| c.clone_strong())
+    }
+
+    /// Crea la ventana de redacción si no existe y conecta sus acciones.
+    fn ensure_compose(&mut self) -> ComposeWindow {
+        if let Some(cw) = &self.cw {
+            return cw.clone_strong();
+        }
+        let cw = ComposeWindow::new().expect("ventana de redacción");
+        cw.invoke_apply_theme(self.is_dark());
+        let from: Vec<SharedString> = self.cfg.accounts.iter().map(|a| a.email.clone().into()).collect();
+        cw.set_from_options(ModelRc::new(VecModel::from(from)));
+        let groups: Vec<SharedString> = self.cfg.recipient_lists.iter().map(|l| l.name.clone().into()).collect();
+        cw.set_groups(ModelRc::new(VecModel::from(groups)));
+        cw.set_ai_available(self.cfg.ai_enabled());
+        cw.on_send(|| {
+            with(|s| s.send());
+        });
+        cw.on_discard(|| {
+            with(|s| s.close_compose());
+        });
+        cw.window().on_close_requested(|| {
+            with(|s| s.close_compose());
+            slint::CloseRequestResponse::HideWindow
+        });
+        cw.on_attach(|| {
+            std::thread::spawn(|| {
+                let files = util::pick_files();
+                if files.is_empty() {
+                    return;
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|s| {
+                        s.compose.attachments.extend(files);
+                        s.refresh_compose_attachments();
+                    });
+                });
+            });
+        });
+        cw.on_remove_attachment(|i| {
+            with(|s| {
+                let i = i as usize;
+                if i < s.compose.attachments.len() {
+                    s.compose.attachments.remove(i);
+                }
+                s.refresh_compose_attachments();
+            });
+        });
+        cw.on_from_changed(|_| {
+            with(|s| s.update_signature_preview());
+        });
+        cw.on_recipients_edited(|field, text| {
+            with(|s| {
+                let Some(cw) = s.cwh() else { return };
+                let last = text.rsplit(',').next().unwrap_or("").trim().to_string();
+                let sugg: Vec<SharedString> = if last.chars().count() >= 2 && !last.contains('>') {
+                    let own: Vec<String> = s.cfg.accounts.iter().map(|a| a.email.clone()).collect();
+                    store::contacts(&s.db, &last, &own, 6).into_iter().map(Into::into).collect()
+                } else {
+                    vec![]
+                };
+                cw.set_c_suggest_field(field);
+                cw.set_c_suggestions(ModelRc::new(VecModel::from(sugg)));
+            });
+        });
+        cw.on_pick_suggestion(|choice| {
+            with(|s| {
+                let Some(cw) = s.cwh() else { return };
+                let field = cw.get_c_suggest_field().to_string();
+                let current = match field.as_str() {
+                    "cc" => cw.get_c_cc(),
+                    "bcc" => cw.get_c_bcc(),
+                    _ => cw.get_c_to(),
+                }
+                .to_string();
+                let mut parts: Vec<String> = current.split(',').map(|p| p.trim().to_string()).collect();
+                parts.pop();
+                parts.retain(|p| !p.is_empty());
+                parts.push(choice.to_string());
+                let joined = format!("{}, ", parts.join(", "));
+                match field.as_str() {
+                    "cc" => cw.set_c_cc(joined.into()),
+                    "bcc" => cw.set_c_bcc(joined.into()),
+                    _ => cw.set_c_to(joined.into()),
+                }
+                cw.set_c_suggestions(ModelRc::default());
+            });
+        });
+        cw.on_pick_group(|i| {
+            with(|s| {
+                let Some(cw) = s.cwh() else { return };
+                let Some(list) = s.cfg.recipient_lists.get(i as usize).cloned() else { return };
+                cw.set_c_to(merge_addresses(&cw.get_c_to(), &list.to).into());
+                if !list.cc.trim().is_empty() {
+                    cw.set_c_cc(merge_addresses(&cw.get_c_cc(), &list.cc).into());
+                    cw.set_c_show_cc(true);
+                }
+            });
+        });
+        cw.on_ai_write(|| {
+            with(|s| s.ai_run(false));
+        });
+        cw.on_ai_review(|| {
+            with(|s| s.ai_run(true));
+        });
+        cw.on_ai_undo(|| {
+            with(|s| {
+                let Some(cw) = s.cwh() else { return };
+                if let Some(prev) = s.ai_undo.take() {
+                    cw.set_c_body(prev.into());
+                }
+                cw.set_ai_can_undo(false);
+            });
+        });
+        self.cw = Some(cw.clone_strong());
+        cw
+    }
+
+    fn refresh_compose_groups(&self) {
+        if let Some(cw) = &self.cw {
+            let groups: Vec<SharedString> = self.cfg.recipient_lists.iter().map(|l| l.name.clone().into()).collect();
+            cw.set_groups(ModelRc::new(VecModel::from(groups)));
+        }
+    }
+
+    /// Cierra la ventana de redacción y libera su memoria.
+    fn close_compose(&mut self) {
+        self.compose = ComposeCtx::default();
+        self.ai_undo = None;
+        if let Some(cw) = self.cw.take() {
+            let _ = cw.hide();
+            // Se suelta fuera de su propio callback.
+            slint::Timer::single_shot(Duration::from_millis(50), move || drop(cw));
+        }
+    }
+
+    /// Pide a la IA que redacte (o revise) el cuerpo del mensaje.
+    fn ai_run(&mut self, review: bool) {
+        let Some(cw) = self.cwh() else { return };
+        let Some(cmd) = self.cfg.ai_command.clone().filter(|c| !c.trim().is_empty()) else { return };
+        let body = cw.get_c_body().to_string();
+        let style = self.cfg.ai_style.trim().to_string();
+        let style = if style.is_empty() { String::new() } else { format!("Indicaciones de estilo que debes respetar siempre:\n{style}\n\n") };
+        let prompt = if review {
+            if body.trim().is_empty() {
+                return;
+            }
+            format!(
+                "Revisa la ortografía, la gramática y la redacción del correo que va al final. Corrige los errores y mejora la claridad sin cambiar el sentido, el idioma ni el tono.\n{style}Responde solo con el texto corregido, sin comentarios, sin comillas y sin asunto ni firma.\n\nCorreo:\n{body}"
+            )
+        } else {
+            let wish = cw.get_ai_prompt().to_string();
+            if wish.trim().is_empty() {
+                return;
+            }
+            let mut p = format!(
+                "Redacta el cuerpo de un correo electrónico siguiendo estas instrucciones: {wish}\n\n{style}Responde solo con el cuerpo del correo, sin asunto, sin firma, sin comillas y sin comentarios.\n"
+            );
+            let subject = cw.get_c_subject().to_string();
+            if !subject.trim().is_empty() {
+                p.push_str(&format!("\nAsunto: {subject}\n"));
+            }
+            let to = cw.get_c_to().to_string();
+            if !to.trim().is_empty() {
+                p.push_str(&format!("Destinatarios: {to}\n"));
+            }
+            if !body.trim().is_empty() {
+                p.push_str(&format!("\nBorrador actual, úsalo como base:\n{body}\n"));
+            }
+            if !self.compose.quoted_text.is_empty() {
+                let q: String = self.compose.quoted_text.chars().take(20_000).collect();
+                p.push_str(&format!("\nCorreo al que se responde:\n{q}\n"));
+            }
+            p
+        };
+        cw.set_ai_busy(true);
+        cw.set_c_error("".into());
+        std::thread::spawn(move || {
+            let result = util::run_filter(&cmd, &prompt);
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|s| {
+                    let Some(cw) = s.cwh() else { return };
+                    cw.set_ai_busy(false);
+                    match result {
+                        Ok(t) if !t.trim().is_empty() => {
+                            s.ai_undo = Some(cw.get_c_body().to_string());
+                            cw.set_c_body(t.into());
+                            cw.set_ai_can_undo(true);
+                            cw.set_show_ai(false);
+                        }
+                        Ok(_) => cw.set_c_error("La IA no ha devuelto texto".into()),
+                        Err(e) => cw.set_c_error(format!("La IA ha fallado: {e}").into()),
+                    }
+                });
+            });
+        });
     }
 
     fn refresh_compose_attachments(&self) {
@@ -533,7 +841,9 @@ impl State {
                 format!("{name} ({})", util::human_size(size)).into()
             })
             .collect();
-        self.ui().set_c_attachments(ModelRc::new(VecModel::from(names)));
+        if let Some(cw) = &self.cw {
+            cw.set_c_attachments(ModelRc::new(VecModel::from(names)));
+        }
     }
 
     fn reply(&mut self, mode: &str) {
@@ -613,7 +923,7 @@ impl State {
     }
 
     fn send(&mut self) {
-        let ui = self.ui();
+        let Some(ui) = self.cwh() else { return };
         let idx = ui.get_c_from().max(0) as usize;
         let Some(acc) = self.cfg.accounts.get(idx).cloned() else { return };
         let o = mail::Outgoing {
@@ -811,9 +1121,9 @@ impl State {
                 self.statuses.insert(account, String::new());
                 self.update_status();
                 ui.set_searching_server(false);
-                if ui.get_c_sending() {
-                    ui.set_c_sending(false);
-                    ui.set_c_error(text.into());
+                if let Some(cw) = self.cwh().filter(|c| c.get_c_sending()) {
+                    cw.set_c_sending(false);
+                    cw.set_c_error(text.into());
                 }
             }
             Event::ListChanged => {
@@ -827,16 +1137,15 @@ impl State {
                 }
                 self.refresh_list();
             }
-            Event::Sent { error, .. } => {
-                ui.set_c_sending(false);
-                match error {
-                    None => {
-                        ui.set_compose_open(false);
-                        self.compose = ComposeCtx::default();
+            Event::Sent { error, .. } => match error {
+                None => self.close_compose(),
+                Some(e) => {
+                    if let Some(cw) = &self.cw {
+                        cw.set_c_sending(false);
+                        cw.set_c_error(e.into());
                     }
-                    Some(e) => ui.set_c_error(e.into()),
                 }
-            }
+            },
             Event::SearchResults { seq, ids } => {
                 if seq == self.search_seq {
                     self.server_ids.extend(ids);
@@ -940,6 +1249,10 @@ fn main() -> Result<(), slint::PlatformError> {
         selected: None,
         compose: ComposeCtx::default(),
         statuses: HashMap::new(),
+        translation: None,
+        show_translation: false,
+        cw: None,
+        ai_undo: None,
         form_account: None,
     };
     STATE.with(|s| *s.borrow_mut() = Some(state));
@@ -1121,6 +1434,34 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     ui.on_open_link(|url| util::open_url(&url));
+    ui.on_translate(|| {
+        with(|s| s.translate());
+    });
+    {
+        let w = ui.as_weak();
+        ui.on_win_minimize(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.window().set_minimized(true);
+            }
+        });
+        let w = ui.as_weak();
+        ui.on_win_toggle_maximize(move || {
+            if let Some(ui) = w.upgrade() {
+                let max = !ui.window().is_maximized();
+                ui.window().set_maximized(max);
+                ui.set_is_maximized(max);
+            }
+        });
+        let w = ui.as_weak();
+        ui.on_win_resized(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_is_maximized(ui.window().is_maximized());
+            }
+        });
+        ui.on_win_close(|| {
+            let _ = slint::quit_event_loop();
+        });
+    }
     ui.on_save_attachment(|index| {
         let Some((account, id, name)) = with(|s| {
             let id = s.selected?;
@@ -1152,75 +1493,57 @@ fn main() -> Result<(), slint::PlatformError> {
             s.open_compose(&acc, "Mensaje nuevo", "", "", "", "", ComposeCtx::default());
         });
     });
-    ui.on_compose_send(|| {
-        with(|s| s.send());
-    });
-    ui.on_compose_discard(|| {
+    ui.on_edit_list(|i| {
         with(|s| {
-            s.compose = ComposeCtx::default();
-            s.ui().set_compose_open(false);
-        });
-    });
-    ui.on_compose_attach(|| {
-        std::thread::spawn(|| {
-            let files = util::pick_files();
-            if files.is_empty() {
-                return;
-            }
-            let _ = slint::invoke_from_event_loop(move || {
-                with(|s| {
-                    s.compose.attachments.extend(files);
-                    s.refresh_compose_attachments();
-                });
-            });
-        });
-    });
-    ui.on_compose_remove_attachment(|i| {
-        with(|s| {
-            let i = i as usize;
-            if i < s.compose.attachments.len() {
-                s.compose.attachments.remove(i);
-            }
-            s.refresh_compose_attachments();
-        });
-    });
-    ui.on_compose_from_changed(|_| {
-        with(|s| s.update_signature_preview());
-    });
-    ui.on_recipients_edited(|field, text| {
-        with(|s| {
-            let last = text.rsplit(',').next().unwrap_or("").trim().to_string();
-            let sugg: Vec<SharedString> = if last.chars().count() >= 2 && !last.contains('>') {
-                store::contacts(&s.db, &last, 5).into_iter().map(Into::into).collect()
-            } else {
-                vec![]
+            let ui = s.ui();
+            let form = match s.cfg.recipient_lists.get(i.max(0) as usize).filter(|_| i >= 0) {
+                Some(l) => ListForm { index: i, name: l.name.clone().into(), to: l.to.clone().into(), cc: l.cc.clone().into() },
+                None => ListForm { index: -1, ..Default::default() },
             };
-            let ui = s.ui();
-            ui.set_c_suggest_field(field);
-            ui.set_c_suggestions(ModelRc::new(VecModel::from(sugg)));
+            ui.set_list_form(form);
+            ui.set_list_open(true);
         });
     });
-    ui.on_pick_suggestion(|choice| {
+    ui.on_list_save(|| {
         with(|s| {
             let ui = s.ui();
-            let field = ui.get_c_suggest_field().to_string();
-            let current = match field.as_str() {
-                "cc" => ui.get_c_cc(),
-                "bcc" => ui.get_c_bcc(),
-                _ => ui.get_c_to(),
+            let f = ui.get_list_form();
+            let list = config::RecipientList {
+                name: f.name.trim().to_string(),
+                to: f.to.trim().trim_end_matches(',').to_string(),
+                cc: f.cc.trim().trim_end_matches(',').to_string(),
+            };
+            match s.cfg.recipient_lists.get_mut(f.index.max(0) as usize).filter(|_| f.index >= 0) {
+                Some(slot) => *slot = list,
+                None => s.cfg.recipient_lists.push(list),
             }
-            .to_string();
-            let mut parts: Vec<String> = current.split(',').map(|p| p.trim().to_string()).collect();
-            parts.pop();
-            parts.retain(|p| !p.is_empty());
-            parts.push(choice.to_string());
-            let joined = format!("{}, ", parts.join(", "));
-            match field.as_str() {
-                "cc" => ui.set_c_cc(joined.into()),
-                "bcc" => ui.set_c_bcc(joined.into()),
-                _ => ui.set_c_to(joined.into()),
+            if let Err(e) = s.cfg.save() {
+                ui.set_error(format!("No se pudo guardar la configuración: {e}").into());
             }
-            ui.set_c_suggestions(ModelRc::default());
+            ui.set_list_open(false);
+            s.refresh_accounts();
+            s.refresh_compose_groups();
+        });
+    });
+    ui.on_list_remove(|| {
+        with(|s| {
+            let ui = s.ui();
+            let i = ui.get_list_form().index;
+            if i >= 0 && (i as usize) < s.cfg.recipient_lists.len() {
+                s.cfg.recipient_lists.remove(i as usize);
+                let _ = s.cfg.save();
+            }
+            ui.set_list_open(false);
+            s.refresh_accounts();
+            s.refresh_compose_groups();
+        });
+    });
+    ui.on_save_ai_style(|text| {
+        with(|s| {
+            s.cfg.ai_style = text.trim().to_string();
+            if let Err(e) = s.cfg.save() {
+                s.ui().set_error(format!("No se pudo guardar la configuración: {e}").into());
+            }
         });
     });
     ui.on_set_theme(|mode| {

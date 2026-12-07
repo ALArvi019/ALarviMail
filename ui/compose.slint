@@ -1,0 +1,457 @@
+// Ventana de redacción. Es una ventana aparte, con su marco del sistema, para
+// poder moverla y seguir consultando el correo en la ventana principal.
+import { TextEdit, Palette, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Icon, IconButton, Pill, Chip } from "widgets.slint";
+
+// Una línea de destinatarios: etiqueta y campo de texto.
+component AddrLine inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    callback edited(string);
+    public function focus-input() {
+        inp.focus();
+    }
+    height: 38px;
+    spacing: 8px;
+    Text {
+        text: root.label;
+        color: Theme.text-2;
+        vertical-alignment: center;
+        width: 44px;
+    }
+    inp := TextInput {
+        horizontal-stretch: 1;
+        text <=> root.text;
+        vertical-alignment: center;
+        color: Theme.text;
+        single-line: true;
+        selection-background-color: Theme.accent.with-alpha(0.35);
+        edited => {
+            root.edited(self.text);
+        }
+    }
+    @children
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+export component ComposeWindow inherits Window {
+    in property <string> compose-title: "Mensaje nuevo";
+    title: root.compose-title;
+    preferred-width: 680px;
+    preferred-height: 720px;
+    min-width: 460px;
+    min-height: 420px;
+    background: Theme.surface;
+    default-font-size: 14px;
+
+    in property <[string]> from-options;
+    in-out property <int> c-from: 0;
+    in-out property <string> c-to;
+    in-out property <string> c-cc;
+    in-out property <string> c-bcc;
+    in-out property <bool> c-show-cc;
+    in-out property <string> c-subject;
+    in-out property <string> c-body;
+    in-out property <bool> c-signature: true;
+    in property <string> c-signature-preview;
+    in-out property <bool> c-show-signature: false;
+    in property <[string]> c-attachments;
+    in property <bool> c-sending;
+    in property <string> c-error;
+    in property <[string]> c-suggestions;
+    in-out property <string> c-suggest-field;
+
+    // Listas de destinatarios configuradas
+    in property <[string]> groups;
+    in-out property <bool> show-groups: false;
+
+    // Asistente de escritura
+    in property <bool> ai-available;
+    in-out property <bool> show-ai: false;
+    in-out property <string> ai-prompt;
+    in property <bool> ai-busy;
+    in property <bool> ai-can-undo;
+
+    callback send();
+    callback discard();
+    callback attach();
+    callback remove-attachment(int);
+    callback from-changed(int);
+    callback recipients-edited(string, string);
+    callback pick-suggestion(string);
+    callback pick-group(int);
+    callback ai-write();
+    callback ai-review();
+    callback ai-undo();
+
+    public function apply-theme(dark: bool) {
+        Theme.dark = dark;
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    public function focus-start() {
+        if (root.c-to == "") {
+            to-line.focus-input();
+        } else {
+            body-edit.focus();
+        }
+    }
+
+    VerticalLayout {
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 6px;
+            if root.from-options.length > 1: HorizontalLayout {
+                height: 38px;
+                spacing: 8px;
+                Text {
+                    text: "De";
+                    color: Theme.text-2;
+                    vertical-alignment: center;
+                    width: 44px;
+                }
+                for f[i] in root.from-options: Chip {
+                    y: 3px;
+                    text: f;
+                    active: root.c-from == i;
+                    clicked => {
+                        root.c-from = i;
+                        root.from-changed(i);
+                    }
+                }
+            }
+            to-line := AddrLine {
+                label: "Para";
+                text <=> root.c-to;
+                edited(t) => {
+                    root.recipients-edited("to", t);
+                }
+                if root.groups.length > 0: Text {
+                    text: "Listas";
+                    color: root.show-groups ? Theme.accent : Theme.text-2;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-groups = !root.show-groups;
+                        }
+                    }
+                }
+                if !root.c-show-cc: Text {
+                    text: "Cc Cco";
+                    color: Theme.text-2;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.c-show-cc = true;
+                        }
+                    }
+                }
+            }
+            Divider { }
+            if root.show-groups: VerticalLayout {
+                vertical-stretch: 0;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 6px;
+                Text {
+                    text: "Añadir los destinatarios de una lista";
+                    color: Theme.text-2;
+                    font-size: 12px;
+                }
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 6px;
+                    alignment: start;
+                    for g[i] in root.groups: Chip {
+                        text: g;
+                        icon: Icons.group;
+                        clicked => {
+                            root.pick-group(i);
+                            root.show-groups = false;
+                        }
+                    }
+                }
+            }
+            if root.c-show-cc: VerticalLayout {
+                AddrLine {
+                    label: "Cc";
+                    text <=> root.c-cc;
+                    edited(t) => {
+                        root.recipients-edited("cc", t);
+                    }
+                }
+                Divider { }
+                AddrLine {
+                    label: "Cco";
+                    text <=> root.c-bcc;
+                    edited(t) => {
+                        root.recipients-edited("bcc", t);
+                    }
+                }
+                Divider { }
+            }
+            if root.c-suggestions.length > 0: VerticalLayout {
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 2px;
+                for s in root.c-suggestions: Rectangle {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: s-ta.has-hover ? Theme.hover : Theme.chip;
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: s;
+                        color: Theme.text;
+                        font-size: 13px;
+                        overflow: elide;
+                        height: parent.height;
+                        vertical-alignment: center;
+                    }
+                    s-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.pick-suggestion(s);
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 38px;
+                subject-input := TextInput {
+                    text <=> root.c-subject;
+                    vertical-alignment: center;
+                    color: Theme.text;
+                    single-line: true;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                }
+                if subject-input.text == "": Text {
+                    x: 0;
+                    text: "Asunto";
+                    color: Theme.text-3;
+                    vertical-alignment: center;
+                    height: parent.height;
+                }
+            }
+            Divider { }
+        }
+
+        // Asistente de escritura
+        if root.show-ai: Rectangle {
+            vertical-stretch: 0;
+            background: Theme.chip;
+            VerticalLayout {
+                padding: 10px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+                Text {
+                    text: "Di qué quieres escribir. Si ya hay texto, la IA lo usa como borrador.";
+                    color: Theme.text-2;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 64px;
+                    border-radius: 8px;
+                    background: Theme.input-bg;
+                    border-width: 1px;
+                    border-color: ai-input.has-focus ? Theme.accent : transparent;
+                    ai-input := TextInput {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        height: parent.height - 16px;
+                        text <=> root.ai-prompt;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                        single-line: false;
+                        selection-background-color: Theme.accent.with-alpha(0.35);
+                    }
+                    if ai-input.text == "": Text {
+                        x: 10px;
+                        y: 8px;
+                        text: "Por ejemplo: dile que el informe llega el lunes, tono cordial";
+                        color: Theme.text-3;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Pill {
+                        text: root.ai-busy ? "Escribiendo…" : "Redactar";
+                        icon: Icons.magic;
+                        primary: true;
+                        enabled: !root.ai-busy && root.ai-prompt != "";
+                        clicked => {
+                            root.ai-write();
+                        }
+                    }
+                }
+            }
+        }
+
+        body-edit := TextEdit {
+            vertical-stretch: 1;
+            text <=> root.c-body;
+            wrap: word-wrap;
+            font-size: 14px;
+        }
+
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 6px;
+            spacing: 6px;
+            if root.c-signature-preview != "": HorizontalLayout {
+                spacing: 12px;
+                height: 26px;
+                Switch {
+                    checked <=> root.c-signature;
+                    text: "Incluir firma";
+                }
+                if root.c-signature: Text {
+                    text: root.c-show-signature ? "Ocultar" : "Ver firma";
+                    color: Theme.accent;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.c-show-signature = !root.c-show-signature;
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            if root.c-signature && root.c-show-signature && root.c-signature-preview != "": Rectangle {
+                height: min(sig.preferred-height, 120px);
+                clip: true;
+                sig := Text {
+                    y: 0;
+                    width: parent.width;
+                    text: root.c-signature-preview;
+                    color: Theme.text-3;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+            for a[i] in root.c-attachments: Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: Theme.chip;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    spacing: 8px;
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        d: Icons.attach;
+                        size: 16px;
+                    }
+                    Text {
+                        text: a;
+                        color: Theme.text;
+                        font-size: 13px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    IconButton {
+                        y: -3px;
+                        icon: Icons.close;
+                        icon-size: 16px;
+                        clicked => {
+                            root.remove-attachment(i);
+                        }
+                    }
+                }
+            }
+            if root.c-error != "": Text {
+                text: root.c-error;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            height: 60px;
+            padding: 12px;
+            padding-left: 16px;
+            spacing: 8px;
+            alignment: start;
+            Pill {
+                text: root.c-sending ? "Enviando…" : "Enviar";
+                icon: Icons.send;
+                primary: true;
+                enabled: !root.c-sending;
+                clicked => {
+                    root.send();
+                }
+            }
+            IconButton {
+                icon: Icons.attach;
+                tooltip: "Adjuntar archivos";
+                tooltip-above: true;
+                clicked => {
+                    root.attach();
+                }
+            }
+            if root.ai-available: IconButton {
+                icon: Icons.magic;
+                tint: root.show-ai ? Theme.accent : Theme.text-2;
+                tooltip: "Redactar con IA";
+                tooltip-above: true;
+                clicked => {
+                    root.show-ai = !root.show-ai;
+                }
+            }
+            if root.ai-available: IconButton {
+                icon: Icons.spellcheck;
+                tooltip: root.ai-busy ? "Revisando…" : "Revisar ortografía y redacción";
+                tooltip-above: true;
+                enabled: !root.ai-busy && root.c-body != "";
+                clicked => {
+                    root.ai-review();
+                }
+            }
+            if root.ai-can-undo: IconButton {
+                icon: Icons.undo;
+                tooltip: "Deshacer el cambio de la IA";
+                tooltip-above: true;
+                enabled: !root.ai-busy;
+                clicked => {
+                    root.ai-undo();
+                }
+            }
+            if root.ai-busy: Text {
+                text: "La IA está trabajando…";
+                color: Theme.text-2;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            IconButton {
+                icon: Icons.delete;
+                tooltip: "Descartar borrador";
+                tooltip-above: true;
+                clicked => {
+                    root.discard();
+                }
+            }
+        }
+    }
+}

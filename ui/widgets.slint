@@ -21,6 +21,8 @@ export component IconButton inherits Rectangle {
     in property <color> tint: Theme.text-2;
     in property <length> icon-size: 20px;
     in property <string> tooltip;
+    // Para botones pegados al borde inferior: el aviso sale hacia arriba.
+    in property <bool> tooltip-above: false;
     in property <bool> enabled: true;
     callback clicked;
     width: 36px;
@@ -42,7 +44,7 @@ export component IconButton inherits Rectangle {
         }
     }
     if ta.has-hover && tooltip != "": Rectangle {
-        y: parent.height + 4px;
+        y: root.tooltip-above ? -self.height - 4px : parent.height + 4px;
         x: (parent.width - self.width) / 2;
         width: tip.preferred-width + 16px;
         height: 24px;

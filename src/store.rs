@@ -443,22 +443,55 @@ pub fn unread_in_folder(c: &Connection, account: &str, folder: &str) -> u32 {
 }
 
 /// Direcciones conocidas para autocompletar, las más frecuentes primero.
-pub fn contacts(c: &Connection, prefix: &str, limit: u32) -> Vec<String> {
+/// Direcciones que encajan con `prefix`: remitentes y también destinatarios
+/// (lo que has enviado tú pesa más). `own` son tus propias direcciones.
+pub fn contacts(c: &Connection, prefix: &str, own: &[String], limit: usize) -> Vec<String> {
     let like = format!("%{}%", prefix.replace('%', ""));
-    let Ok(mut st) = c.prepare_cached(
+    let needle = prefix.to_lowercase();
+    // dirección en minúsculas -> (texto para mostrar, peso)
+    let mut seen: std::collections::HashMap<String, (String, u32)> = std::collections::HashMap::new();
+    let mut add = |name: &str, addr: &str, w: u32| {
+        let key = addr.trim().to_lowercase();
+        if key.is_empty() || !key.contains('@') || own.iter().any(|o| o.eq_ignore_ascii_case(&key)) {
+            return;
+        }
+        if !key.contains(&needle) && !name.to_lowercase().contains(&needle) {
+            return;
+        }
+        let shown = if name.trim().is_empty() { addr.trim().to_string() } else { format!("{} <{}>", name.trim(), addr.trim()) };
+        let e = seen.entry(key).or_insert((shown.clone(), 0));
+        if e.0.len() < shown.len() {
+            e.0 = shown;
+        }
+        e.1 += w;
+    };
+    if let Ok(mut st) = c.prepare_cached(
         "SELECT from_name, from_addr, COUNT(*) n FROM messages
          WHERE from_addr LIKE ?1 OR from_name LIKE ?1
-         GROUP BY from_addr ORDER BY n DESC LIMIT ?2",
-    ) else {
-        return vec![];
-    };
-    st.query_map(params![like, limit], |r| {
-        let n: String = r.get(0)?;
-        let a: String = r.get(1)?;
-        Ok(if n.is_empty() { a } else { format!("{n} <{a}>") })
-    })
-    .map(|it| it.filter_map(|x| x.ok()).collect())
-    .unwrap_or_default()
+         GROUP BY from_addr ORDER BY n DESC LIMIT 50",
+    ) {
+        if let Ok(rows) = st.query_map(params![like], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?))) {
+            for (n, a, k) in rows.flatten() {
+                add(&n, &a, k);
+            }
+        }
+    }
+    if let Ok(mut st) = c.prepare_cached(
+        "SELECT from_addr, to_addrs, cc_addrs FROM messages
+         WHERE to_addrs LIKE ?1 OR cc_addrs LIKE ?1 ORDER BY date DESC LIMIT 400",
+    ) {
+        if let Ok(rows) = st.query_map(params![like], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) {
+            for (from, to, cc) in rows.flatten() {
+                let mine = own.iter().any(|o| o.eq_ignore_ascii_case(from.trim()));
+                for (n, a) in crate::util::parse_addresses(&to).into_iter().chain(crate::util::parse_addresses(&cc)) {
+                    add(&n, &a, if mine { 3 } else { 1 });
+                }
+            }
+        }
+    }
+    let mut v: Vec<(String, u32)> = seen.into_values().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.into_iter().take(limit).map(|x| x.0).collect()
 }
 
 pub fn forget_account(c: &Connection, account: &str) -> rusqlite::Result<()> {

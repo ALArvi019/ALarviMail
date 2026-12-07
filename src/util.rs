@@ -14,6 +14,34 @@ pub fn open_url(url: &str) {
         .map(reap);
 }
 
+/// Ejecuta `cmd` con `sh -c`, le pasa `input` por la entrada estándar y
+/// devuelve su salida. Se usa para filtros externos como la traducción.
+pub fn run_filter(cmd: &str, input: &str) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("sin entrada estándar")?;
+    let input = input.to_string();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("el comando ha fallado");
+        Err(line.chars().take(200).collect())
+    }
+}
+
 /// Recoge el proceso hijo en un hilo corto para no dejar zombis.
 fn reap(mut child: std::process::Child) {
     std::thread::spawn(move || {
@@ -197,6 +225,46 @@ pub fn extract_links(html: &str, max: usize) -> Vec<String> {
     out
 }
 
+/// Lista de direcciones `Nombre <a@b>, c@d` a pares (nombre, dirección).
+/// Respeta las comas dentro de comillas.
+pub fn parse_addresses(s: &str) -> Vec<(String, String)> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut angle = false;
+    for ch in s.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            '<' => angle = true,
+            '>' => angle = false,
+            ',' | ';' if !quoted && !angle => {
+                parts.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(ch);
+    }
+    parts.push(cur);
+    parts
+        .into_iter()
+        .filter_map(|p| {
+            let p = p.trim();
+            if p.is_empty() {
+                return None;
+            }
+            match (p.rfind('<'), p.rfind('>')) {
+                (Some(a), Some(b)) if a < b => {
+                    let name = p[..a].trim().trim_matches('"').trim().to_string();
+                    Some((name, p[a + 1..b].trim().to_string()))
+                }
+                _ => Some((String::new(), p.trim_matches(['<', '>', '"']).to_string())),
+            }
+        })
+        .filter(|(_, a)| a.contains('@'))
+        .collect()
+}
+
 /// Primeras palabras del cuerpo para la vista previa de la lista.
 pub fn snippet(text: &str, max: usize) -> String {
     let mut out = String::with_capacity(max + 4);
@@ -264,6 +332,15 @@ pub fn decode_mutf7(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direcciones() {
+        let v = parse_addresses("\"Gómez, Ana\" <ana@example.com>, luis@example.org; Bea <bea@example.net>, basura");
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0], ("Gómez, Ana".into(), "ana@example.com".into()));
+        assert_eq!(v[1].1, "luis@example.org");
+        assert_eq!(v[2].0, "Bea");
+    }
 
     #[test]
     fn mutf7() {

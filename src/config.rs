@@ -90,8 +90,37 @@ pub struct Config {
     pub notifications: bool,
     #[serde(default)]
     pub google_oauth: Option<GoogleOauth>,
+    /// Comando de IA: recibe la petición completa por la entrada estándar y
+    /// devuelve la respuesta por la salida. Se usa para traducir, redactar y
+    /// revisar. Sin él no aparecen esos botones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_command: Option<String>,
+    /// Indicaciones de estilo que la IA respeta al redactar y revisar.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ai_style: String,
+    /// Idioma al que se traduce.
+    #[serde(default = "default_translate_to")]
+    pub translate_to: String,
+    /// Listas de destinatarios para añadir de una vez al redactar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipient_lists: Vec<RecipientList>,
     #[serde(default)]
     pub accounts: Vec<Account>,
+}
+
+fn default_translate_to() -> String {
+    "español".into()
+}
+
+/// Lista de destinatarios con nombre, por ejemplo los de un cliente.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RecipientList {
+    pub name: String,
+    /// Direcciones separadas por comas.
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub cc: String,
 }
 
 fn default_theme() -> String {
@@ -112,6 +141,10 @@ impl Default for Config {
             initial_messages: default_initial(),
             notifications: true,
             google_oauth: None,
+            ai_command: None,
+            ai_style: String::new(),
+            translate_to: default_translate_to(),
+            recipient_lists: vec![],
             accounts: vec![],
         }
     }
@@ -133,6 +166,10 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 impl Config {
+    pub fn ai_enabled(&self) -> bool {
+        self.ai_command.as_deref().is_some_and(|c| !c.trim().is_empty())
+    }
+
     pub fn path() -> PathBuf {
         config_dir().join("config.toml")
     }

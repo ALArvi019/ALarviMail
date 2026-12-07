@@ -2,8 +2,9 @@ import { TextEdit, ListView, ScrollView, Palette, Switch } from "std-widgets.sli
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Icon, IconButton, Pill, Field, Chip, Avatar } from "widgets.slint";
+import { ComposeWindow } from "compose.slint";
 
-export { Theme, Icons }
+export { Theme, Icons, ComposeWindow }
 
 export struct MsgRow {
     id: int,
@@ -36,6 +37,13 @@ export struct AttachItem {
     name: string,
     size: string,
     index: int,
+}
+
+export struct ListForm {
+    index: int,
+    name: string,
+    to: string,
+    cc: string,
 }
 
 export struct AccountForm {
@@ -231,6 +239,9 @@ component Dialog inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "ALarviMail";
+    // Sin barra del sistema: los botones de ventana van en la barra de búsqueda.
+    no-frame: true;
+    resize-border-width: root.is-maximized ? 0 : 6px;
     preferred-width: 1280px;
     preferred-height: 820px;
     min-width: 860px;
@@ -238,6 +249,16 @@ export component AppWindow inherits Window {
     background: Theme.bg;
     default-font-size: 14px;
     forward-focus: keys;
+
+    // Ventana
+    in property <bool> is-maximized;
+    callback win-minimize();
+    callback win-toggle-maximize();
+    callback win-close();
+    callback win-resized();
+    changed width => {
+        root.win-resized();
+    }
 
     // Cuentas y navegación
     in property <[AccountItem]> accounts;
@@ -268,7 +289,10 @@ export component AppWindow inherits Window {
     in property <string> r-to;
     in property <string> r-cc;
     in property <string> r-date;
-    in property <string> r-body;
+    in property <styled-text> r-body;
+    in property <bool> r-translated;
+    in property <bool> r-translating;
+    in property <bool> can-translate;
     in property <bool> r-starred;
     in property <bool> r-unread;
     in property <bool> r-has-html;
@@ -278,27 +302,13 @@ export component AppWindow inherits Window {
     in property <[string]> r-links;
     in-out property <bool> r-show-links: false;
 
-    // Redactar
-    in-out property <bool> compose-open;
-    in property <string> compose-title: "Mensaje nuevo";
-    in property <[string]> from-options;
-    in-out property <int> c-from: 0;
-    in-out property <string> c-to;
-    in-out property <string> c-cc;
-    in-out property <string> c-bcc;
-    in-out property <bool> c-show-cc;
-    in-out property <string> c-subject;
-    in-out property <string> c-body;
-    in-out property <bool> c-signature: true;
-    in property <string> c-signature-preview;
-    in property <[string]> c-attachments;
-    in property <bool> c-sending;
-    in property <string> c-error;
-    in property <[string]> c-suggestions;
-    in-out property <string> c-suggest-field;
-
     // Ajustes y cuentas
     in-out property <bool> settings-open;
+    in property <[string]> recipient-lists;
+    in-out property <bool> list-open;
+    in-out property <ListForm> list-form;
+    in-out property <string> ai-style;
+    in property <bool> ai-available;
     in-out property <bool> account-open;
     in-out property <AccountForm> form;
     in property <string> form-error;
@@ -325,19 +335,17 @@ export component AppWindow inherits Window {
     callback reply-all();
     callback forward();
     callback open-html();
+    callback translate();
     callback open-link(string);
     callback save-attachment(int);
     callback compose();
-    callback compose-send();
-    callback compose-discard();
-    callback compose-attach();
-    callback compose-remove-attachment(int);
-    callback compose-from-changed(int);
-    callback recipients-edited(string, string);
-    callback pick-suggestion(string);
     callback set-theme(string);
     callback set-notifications(bool);
     callback new-account();
+    callback edit-list(int);
+    callback list-save();
+    callback list-remove();
+    callback save-ai-style(string);
     callback edit-account(string);
     callback account-email-edited(string);
     callback account-save();
@@ -353,10 +361,11 @@ export component AppWindow inherits Window {
     // Atajos de teclado al estilo Gmail cuando no se escribe en un campo.
     keys := FocusScope {
         key-pressed(event) => {
-            if (root.compose-open || root.account-open || root.settings-open) {
+            if (root.account-open || root.settings-open || root.list-open) {
                 if (event.text == Key.Escape) {
                     root.account-open = false;
                     root.settings-open = false;
+                    root.list-open = false;
                     return accept;
                 }
                 return reject;
@@ -416,6 +425,15 @@ export component AppWindow inherits Window {
                 return accept;
             }
             return reject;
+        }
+
+        // Zona para arrastrar la ventana. Queda por debajo del contenido, así que
+        // solo actúa donde no hay botones ni campos.
+        WindowMoveArea {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: 64px;
         }
 
         HorizontalLayout {
@@ -564,6 +582,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         icon: Theme.dark ? Icons.sun : Icons.moon;
                         tooltip: Theme.dark ? "Tema claro" : "Tema oscuro";
+                        tooltip-above: true;
                         clicked => {
                             root.set-theme(Theme.dark ? "light" : "dark");
                         }
@@ -571,6 +590,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         icon: Icons.tune;
                         tooltip: "Ajustes";
+                        tooltip-above: true;
                         clicked => {
                             root.settings-open = true;
                         }
@@ -578,6 +598,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         icon: Icons.add;
                         tooltip: "Añadir cuenta";
+                        tooltip-above: true;
                         clicked => {
                             root.new-account();
                         }
@@ -678,8 +699,36 @@ export component AppWindow inherits Window {
                         font-size: 12px;
                         vertical-alignment: center;
                         overflow: elide;
-                        horizontal-stretch: 0;
-                        width: 240px;
+                        horizontal-alignment: right;
+                        horizontal-stretch: 1;
+                        min-width: 60px;
+                    }
+                    // Botones de la ventana
+                    HorizontalLayout {
+                        spacing: 2px;
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: Icons.win-min;
+                            icon-size: 18px;
+                            clicked => {
+                                root.win-minimize();
+                            }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: root.is-maximized ? Icons.win-restore : Icons.win-max;
+                            icon-size: root.is-maximized ? 16px : 18px;
+                            clicked => {
+                                root.win-toggle-maximize();
+                            }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: Icons.close;
+                            clicked => {
+                                root.win-close();
+                            }
+                        }
                     }
                 }
 
@@ -890,6 +939,16 @@ export component AppWindow inherits Window {
                                 Rectangle {
                                     horizontal-stretch: 1;
                                 }
+                                if root.can-translate: IconButton {
+                                    y: 6px;
+                                    icon: Icons.translate;
+                                    tint: root.r-translated ? Theme.accent : Theme.text-2;
+                                    tooltip: root.r-translated ? "Ver original" : "Traducir";
+                                    enabled: !root.r-translating && !root.r-loading;
+                                    clicked => {
+                                        root.translate();
+                                    }
+                                }
                                 if root.r-has-html: IconButton {
                                     y: 6px;
                                     icon: Icons.open-new;
@@ -962,14 +1021,22 @@ export component AppWindow inherits Window {
                                         text: "Cargando…";
                                         color: Theme.text-2;
                                     }
-                                    TextInput {
+                                    if root.r-translated || root.r-translating: Text {
+                                        text: root.r-translating ? "Traduciendo…" : "Traducido. Pulsa el botón de traducir para ver el original.";
+                                        color: Theme.text-2;
+                                        font-size: 12px;
+                                        font-italic: true;
+                                    }
+                                    StyledText {
                                         text: root.r-body;
-                                        read-only: true;
-                                        single-line: false;
-                                        wrap: word-wrap;
-                                        color: Theme.text;
-                                        font-size: 14px;
+                                        selectable: true;
+                                        default-color: Theme.text;
+                                        default-font-size: 14px;
+                                        link-color: Theme.accent;
                                         selection-background-color: Theme.accent.with-alpha(0.35);
+                                        link-clicked(l) => {
+                                            root.open-link(l);
+                                        }
                                     }
                                     if root.r-attachments.length > 0: VerticalLayout {
                                         spacing: 8px;
@@ -1095,303 +1162,6 @@ export component AppWindow inherits Window {
     }
 
     // Ventana de redactar, flotante abajo a la derecha como en Gmail
-    if root.compose-open: Rectangle {
-        x: root.width - self.width - 24px;
-        y: root.height - self.height;
-        width: min(600px, root.width - 48px);
-        height: min(620px, root.height - 40px);
-        border-radius: 12px;
-        background: Theme.surface;
-        drop-shadow-blur: 20px;
-        drop-shadow-color: Theme.shadow;
-        clip: true;
-        init => {
-            if (root.c-to == "") {
-                to-input.focus();
-            } else {
-                body-edit.focus();
-            }
-        }
-        TouchArea { }
-        VerticalLayout {
-            Rectangle {
-                height: 42px;
-                background: Theme.compose-header;
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 4px;
-                    Text {
-                        text: root.compose-title;
-                        color: Theme.text;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                    }
-                    IconButton {
-                        y: 3px;
-                        icon: Icons.close;
-                        tooltip: "Cerrar";
-                        clicked => {
-                            root.compose-discard();
-                        }
-                    }
-                }
-            }
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                if root.from-options.length > 1: HorizontalLayout {
-                    height: 38px;
-                    spacing: 8px;
-                    Text {
-                        text: "De";
-                        color: Theme.text-2;
-                        vertical-alignment: center;
-                        width: 44px;
-                    }
-                    for f[i] in root.from-options: Chip {
-                        y: 3px;
-                        text: f;
-                        active: root.c-from == i;
-                        clicked => {
-                            root.c-from = i;
-                            root.compose-from-changed(i);
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    height: 38px;
-                    spacing: 8px;
-                    alignment: stretch;
-                    Text {
-                        text: "Para";
-                        color: Theme.text-2;
-                        vertical-alignment: center;
-                        width: 44px;
-                    }
-                    to-input := TextInput {
-                        text <=> root.c-to;
-                        vertical-alignment: center;
-                        color: Theme.text;
-                        single-line: true;
-                        selection-background-color: Theme.accent.with-alpha(0.35);
-                        edited => {
-                            root.recipients-edited("to", self.text);
-                        }
-                    }
-                    if !root.c-show-cc: Text {
-                        text: "Cc Cco";
-                        color: Theme.text-2;
-                        vertical-alignment: center;
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.c-show-cc = true;
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 1px;
-                    background: Theme.divider;
-                }
-                if root.c-show-cc: VerticalLayout {
-                    HorizontalLayout {
-                        height: 38px;
-                        spacing: 8px;
-                        Text {
-                            text: "Cc";
-                            color: Theme.text-2;
-                            vertical-alignment: center;
-                            width: 44px;
-                        }
-                        TextInput {
-                            text <=> root.c-cc;
-                            vertical-alignment: center;
-                            color: Theme.text;
-                            single-line: true;
-                            selection-background-color: Theme.accent.with-alpha(0.35);
-                            edited => {
-                                root.recipients-edited("cc", self.text);
-                            }
-                        }
-                    }
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.divider;
-                    }
-                    HorizontalLayout {
-                        height: 38px;
-                        spacing: 8px;
-                        Text {
-                            text: "Cco";
-                            color: Theme.text-2;
-                            vertical-alignment: center;
-                            width: 44px;
-                        }
-                        TextInput {
-                            text <=> root.c-bcc;
-                            vertical-alignment: center;
-                            color: Theme.text;
-                            single-line: true;
-                            selection-background-color: Theme.accent.with-alpha(0.35);
-                            edited => {
-                                root.recipients-edited("bcc", self.text);
-                            }
-                        }
-                    }
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.divider;
-                    }
-                }
-                if root.c-suggestions.length > 0: VerticalLayout {
-                    padding-top: 4px;
-                    padding-bottom: 4px;
-                    for s in root.c-suggestions: Rectangle {
-                        height: 28px;
-                        border-radius: 6px;
-                        background: s-ta.has-hover ? Theme.hover : Theme.chip;
-                        Text {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            text: s;
-                            color: Theme.text;
-                            font-size: 13px;
-                            overflow: elide;
-                            height: parent.height;
-                            vertical-alignment: center;
-                        }
-                        s-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.pick-suggestion(s);
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 38px;
-                    subject-input := TextInput {
-                        text <=> root.c-subject;
-                        vertical-alignment: center;
-                        color: Theme.text;
-                        single-line: true;
-                        selection-background-color: Theme.accent.with-alpha(0.35);
-                    }
-                    if subject-input.text == "": Text {
-                        x: 0;
-                        text: "Asunto";
-                        color: Theme.text-3;
-                        vertical-alignment: center;
-                        height: parent.height;
-                    }
-                }
-                Rectangle {
-                    height: 1px;
-                    background: Theme.divider;
-                }
-            }
-            body-edit := TextEdit {
-                vertical-stretch: 1;
-                text <=> root.c-body;
-                wrap: word-wrap;
-                font-size: 14px;
-            }
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 6px;
-                if root.c-signature-preview != "": HorizontalLayout {
-                    spacing: 8px;
-                    height: 26px;
-                    Switch {
-                        checked <=> root.c-signature;
-                        text: "Incluir firma";
-                    }
-                }
-                if root.c-signature && root.c-signature-preview != "": Text {
-                    text: root.c-signature-preview;
-                    color: Theme.text-3;
-                    font-size: 11px;
-                    max-height: 60px;
-                    overflow: elide;
-                    wrap: word-wrap;
-                }
-                for a[i] in root.c-attachments: Rectangle {
-                    height: 30px;
-                    border-radius: 6px;
-                    background: Theme.chip;
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        spacing: 8px;
-                        Icon {
-                            y: (parent.height - self.height) / 2;
-                            d: Icons.attach;
-                            size: 16px;
-                        }
-                        Text {
-                            text: a;
-                            color: Theme.text;
-                            font-size: 13px;
-                            overflow: elide;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-                        IconButton {
-                            y: -3px;
-                            icon: Icons.close;
-                            icon-size: 16px;
-                            clicked => {
-                                root.compose-remove-attachment(i);
-                            }
-                        }
-                    }
-                }
-                if root.c-error != "": Text {
-                    text: root.c-error;
-                    color: Theme.danger;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-            HorizontalLayout {
-                height: 60px;
-                padding: 12px;
-                padding-left: 16px;
-                spacing: 8px;
-                alignment: start;
-                Pill {
-                    text: root.c-sending ? "Enviando…" : "Enviar";
-                    icon: Icons.send;
-                    primary: true;
-                    enabled: !root.c-sending;
-                    clicked => {
-                        root.compose-send();
-                    }
-                }
-                IconButton {
-                    icon: Icons.attach;
-                    tooltip: "Adjuntar archivos";
-                    clicked => {
-                        root.compose-attach();
-                    }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                IconButton {
-                    icon: Icons.delete;
-                    tooltip: "Descartar borrador";
-                    clicked => {
-                        root.compose-discard();
-                    }
-                }
-            }
-        }
-    }
-
     // Ajustes
     if root.settings-open: Dialog {
         title: "Ajustes";
@@ -1486,6 +1256,126 @@ export component AppWindow inherits Window {
                 clicked => {
                     root.settings-open = false;
                     root.new-account();
+                }
+            }
+        }
+        Text {
+            text: "Listas de destinatarios";
+            color: Theme.text-2;
+            font-size: 13px;
+        }
+        for l[i] in root.recipient-lists: Rectangle {
+            height: 36px;
+            border-radius: 8px;
+            background: li-ta.has-hover ? Theme.hover : Theme.chip;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 12px;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    d: Icons.group;
+                    size: 18px;
+                }
+                Text {
+                    text: l;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    d: Icons.edit;
+                    size: 18px;
+                }
+            }
+            li-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.settings-open = false;
+                    root.edit-list(i);
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Pill {
+                text: "Añadir lista";
+                icon: Icons.add;
+                clicked => {
+                    root.settings-open = false;
+                    root.edit-list(-1);
+                }
+            }
+        }
+        if root.ai-available: Text {
+            text: "Indicaciones para la IA al redactar y revisar";
+            color: Theme.text-2;
+            font-size: 13px;
+        }
+        if root.ai-available: TextEdit {
+            height: 90px;
+            text <=> root.ai-style;
+            wrap: word-wrap;
+            font-size: 13px;
+        }
+        if root.ai-available: HorizontalLayout {
+            alignment: start;
+            Pill {
+                text: "Guardar indicaciones";
+                clicked => {
+                    root.save-ai-style(root.ai-style);
+                }
+            }
+        }
+    }
+
+    // Alta y edición de listas de destinatarios
+    if root.list-open: Dialog {
+        title: root.list-form.index < 0 ? "Lista nueva" : "Editar lista";
+        close => {
+            root.list-open = false;
+        }
+        Field {
+            label: "Nombre";
+            placeholder: "Por ejemplo: Cliente Acme";
+            text: root.list-form.name;
+            edited(t) => {
+                root.list-form.name = t;
+            }
+        }
+        Field {
+            label: "Para (separadas por comas)";
+            placeholder: "ana@example.com, Luis <luis@example.com>";
+            text: root.list-form.to;
+            edited(t) => {
+                root.list-form.to = t;
+            }
+        }
+        Field {
+            label: "Cc (opcional)";
+            text: root.list-form.cc;
+            edited(t) => {
+                root.list-form.cc = t;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Pill {
+                text: "Guardar";
+                primary: true;
+                enabled: root.list-form.name != "" && (root.list-form.to != "" || root.list-form.cc != "");
+                clicked => {
+                    root.list-save();
+                }
+            }
+            if root.list-form.index >= 0: Pill {
+                text: "Eliminar";
+                icon: Icons.delete;
+                clicked => {
+                    root.list-remove();
                 }
             }
         }
