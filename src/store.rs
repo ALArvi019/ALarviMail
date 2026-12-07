@@ -4,6 +4,43 @@
 
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
+/// Clave de conversación: el primer Message-ID de References (la raíz del
+/// hilo), si no In-Reply-To, y si no el propio mensaje.
+pub fn thread_key(message_id: &str, in_reply_to: &str, refs: &str) -> String {
+    let first = |s: &str| s.split_whitespace().find(|t| t.contains('@')).map(|t| t.trim_matches(['<', '>', ',']).to_string());
+    first(refs).or_else(|| first(in_reply_to)).or_else(|| first(message_id)).unwrap_or_default()
+}
+
+/// Añade la columna de conversación a cachés antiguas y la rellena.
+fn migrate_threads(c: &Connection) -> rusqlite::Result<()> {
+    let has: bool = c
+        .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='thread'")?
+        .exists([])?;
+    if !has {
+        c.execute_batch("ALTER TABLE messages ADD COLUMN thread TEXT NOT NULL DEFAULT ''")?;
+    }
+    c.execute_batch("CREATE INDEX IF NOT EXISTS msg_thread ON messages(account, thread)")?;
+    let pending: Vec<(i64, String, String, String)> = c
+        .prepare("SELECT id, message_id, in_reply_to, refs FROM messages WHERE thread=''")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .filter_map(|x| x.ok())
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let tx = c.unchecked_transaction()?;
+    {
+        let mut up = tx.prepare("UPDATE messages SET thread=?2 WHERE id=?1")?;
+        for (id, mid, irt, refs) in pending {
+            let key = thread_key(&mid, &irt, &refs);
+            if !key.is_empty() {
+                up.execute(params![id, key])?;
+            }
+        }
+    }
+    tx.commit()
+}
+
 pub fn db_path() -> std::path::PathBuf {
     crate::config::data_dir().join("cache.sqlite3")
 }
@@ -87,6 +124,7 @@ fn init(c: Connection) -> rusqlite::Result<Connection> {
             VALUES (new.id, new.subject, new.from_name, new.from_addr, new.to_addrs, new.snippet, new.body_text);
          END;",
     )?;
+    migrate_threads(&c)?;
     Ok(c)
 }
 
@@ -123,6 +161,8 @@ pub struct Row {
     pub seen: bool,
     pub flagged: bool,
     pub has_attach: bool,
+    /// Mensajes de la conversación en esta vista (1 si no se agrupa).
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -213,13 +253,13 @@ pub fn clear_folder(c: &Connection, account: &str, folder: &str) -> rusqlite::Re
 pub fn insert_header(c: &Connection, account: &str, folder: &str, h: &Header) -> rusqlite::Result<bool> {
     let n = c.execute(
         "INSERT INTO messages(account, folder, uid, message_id, in_reply_to, refs, from_name, from_addr,
-            reply_to, to_addrs, cc_addrs, subject, snippet, date, seen, flagged, has_attach)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+            reply_to, to_addrs, cc_addrs, subject, snippet, date, seen, flagged, has_attach, thread)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
          ON CONFLICT(account, folder, uid) DO UPDATE SET seen=excluded.seen, flagged=excluded.flagged",
         params![
             account, folder, h.uid, h.message_id, h.in_reply_to, h.refs, h.from_name, h.from_addr,
             h.reply_to, h.to_addrs, h.cc_addrs, h.subject, h.snippet, h.date, h.seen, h.flagged,
-            h.has_attach
+            h.has_attach, thread_key(&h.message_id, &h.in_reply_to, &h.refs)
         ],
     )?;
     Ok(n > 0)
@@ -322,7 +362,44 @@ fn map_row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         seen: r.get(9)?,
         flagged: r.get(10)?,
         has_attach: r.get(11)?,
+        count: 1,
     })
+}
+
+/// Expresión SQL de la clave de conversación: sin clave, cada mensaje va solo.
+const THREAD_EXPR: &str = "CASE WHEN m.thread='' THEN 'm' || m.id ELSE m.thread END";
+
+/// Mensajes de la conversación de `id`, en cualquier carpeta salvo papelera y
+/// spam, uno por Message-ID y del más antiguo al más nuevo.
+pub fn thread_of(c: &Connection, id: i64) -> Vec<(Row, String)> {
+    let sql = format!(
+        "SELECT {ROW_COLS}, m.message_id FROM messages m
+         WHERE m.account = (SELECT account FROM messages WHERE id=?1)
+           AND m.thread != '' AND m.thread = (SELECT thread FROM messages WHERE id=?1)
+           AND m.folder NOT IN (SELECT name FROM folders f WHERE f.account=m.account AND f.role IN ('trash','junk'))
+         ORDER BY m.date"
+    );
+    let Ok(mut st) = c.prepare_cached(&sql) else { return vec![] };
+    let mut seen = std::collections::HashSet::new();
+    st.query_map(params![id], |r| Ok((map_row(r)?, r.get::<_, String>(12)?)))
+        .map(|it| {
+            it.filter_map(|x| x.ok())
+                .filter(|(_, mid)| mid.is_empty() || seen.insert(mid.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Mensajes de la misma conversación en la misma carpeta (para archivar o
+/// borrar la conversación entera desde la lista).
+pub fn thread_in_folder(c: &Connection, id: i64) -> Vec<i64> {
+    let sql = format!(
+        "SELECT m.id FROM messages m, messages o WHERE o.id=?1 AND m.account=o.account AND m.folder=o.folder
+           AND ({THREAD_EXPR}) = (CASE WHEN o.thread='' THEN 'm' || o.id ELSE o.thread END)"
+    );
+    let Ok(mut st) = c.prepare_cached(&sql) else { return vec![id] };
+    let ids: Vec<i64> = st.query_map(params![id], |r| r.get(0)).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+    if ids.is_empty() { vec![id] } else { ids }
 }
 
 /// Qué carpeta se está mirando.
@@ -340,6 +417,8 @@ pub struct Query<'a> {
     pub unread_only: bool,
     pub search: &'a str,
     pub limit: u32,
+    /// Una fila por conversación (no se aplica al buscar).
+    pub threads: bool,
 }
 
 /// Convierte lo escrito en el buscador en una consulta FTS5 por prefijos.
@@ -576,15 +655,37 @@ pub fn list(c: &Connection, q: &Query, extra_ids: &[i64]) -> rusqlite::Result<Ve
     if q.unread_only {
         conds.push("m.seen=0".into());
     }
-    sql.push_str("WHERE ");
-    sql.push_str(&conds.join(" AND "));
-    sql.push_str(" ORDER BY m.date DESC LIMIT ?");
+    let threaded = q.threads && !searching;
+    if threaded {
+        // Una fila por conversación: la más reciente, con el total, si queda
+        // alguno sin leer y si alguno está destacado.
+        let w = format!("PARTITION BY m.account, {THREAD_EXPR}");
+        sql = format!(
+            "SELECT * FROM (SELECT {ROW_COLS}, m.message_id,
+                ROW_NUMBER() OVER ({w} ORDER BY m.date DESC) AS rn,
+                COUNT(*) OVER ({w}) AS n, MIN(m.seen) OVER ({w}) AS all_seen, MAX(m.flagged) OVER ({w}) AS any_flag
+             FROM messages m WHERE {}) WHERE rn = 1 ORDER BY date DESC LIMIT ?",
+            conds.join(" AND ")
+        );
+    } else {
+        sql.push_str("WHERE ");
+        sql.push_str(&conds.join(" AND "));
+        sql.push_str(" ORDER BY m.date DESC LIMIT ?");
+    }
     // Gmail repite el mensaje en varias carpetas: al buscar se pide de más y
     // se deja uno por Message-ID.
     let fetch = if searching { q.limit as i64 * 3 } else { q.limit as i64 };
     args.push(fetch.into());
     let mut st = c.prepare_cached(&sql)?;
-    let rows = st.query_map(params_from_iter(args), |r| Ok((map_row(r)?, r.get::<_, String>(12)?)))?;
+    let rows = st.query_map(params_from_iter(args), |r| {
+        let mut row = map_row(r)?;
+        if threaded {
+            row.count = r.get(14)?;
+            row.seen = r.get(15)?;
+            row.flagged = r.get(16)?;
+        }
+        Ok((row, r.get::<_, String>(12)?))
+    })?;
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for item in rows {
@@ -817,7 +918,7 @@ mod tests {
         let accounts = vec!["a".to_string()];
         let view = View::Role("inbox".into());
         let run = |s: &str| {
-            let q = Query { accounts: &accounts, view: &view, unread_only: false, search: s, limit: 50 };
+            let q = Query { accounts: &accounts, view: &view, unread_only: false, search: s, limit: 50, threads: false };
             list(&c, &q, &[]).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>()
         };
         assert_eq!(run("informe"), vec!["Informe mensual"]);
@@ -827,6 +928,38 @@ mod tests {
         assert_eq!(run("in:trash informe"), vec!["Informe viejo"]);
         assert!(run("-informe from:luis").contains(&"Comida".to_string()));
         assert_eq!(run("informe -mensual").len(), 0);
+    }
+
+    #[test]
+    fn conversaciones() {
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        upsert_folder(&c, "a", "INBOX", "inbox").unwrap();
+        upsert_folder(&c, "a", "Enviados", "sent").unwrap();
+        let mk = |uid: u32, mid: &str, irt: &str, refs: &str, date: i64, seen: bool| Header {
+            uid,
+            message_id: mid.into(),
+            in_reply_to: irt.into(),
+            refs: refs.into(),
+            subject: format!("m{uid}"),
+            date,
+            seen,
+            ..Default::default()
+        };
+        insert_header(&c, "a", "INBOX", &mk(1, "<a@x>", "", "", 10, true)).unwrap();
+        insert_header(&c, "a", "Enviados", &mk(1, "<b@x>", "<a@x>", "<a@x>", 20, true)).unwrap();
+        insert_header(&c, "a", "INBOX", &mk(2, "<c@x>", "<b@x>", "<a@x> <b@x>", 30, false)).unwrap();
+        insert_header(&c, "a", "INBOX", &mk(3, "<d@x>", "", "", 25, true)).unwrap();
+        let accounts = vec!["a".to_string()];
+        let view = View::Role("inbox".into());
+        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 50, threads: true };
+        let rows = list(&c, &q, &[]).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].subject.as_str(), rows[0].count, rows[0].seen), ("m2", 2, false));
+        assert_eq!(rows[1].count, 1);
+        // La conversación completa incluye lo enviado.
+        let all: Vec<String> = thread_of(&c, rows[0].id).into_iter().map(|(r, _)| r.subject).collect();
+        assert_eq!(all, vec!["m1", "m1", "m2"]);
+        assert_eq!(thread_in_folder(&c, rows[0].id).len(), 2);
     }
 
     #[test]

@@ -330,6 +330,7 @@ impl State {
         ui.set_ai_style(self.cfg.ai_style.clone().into());
         ui.set_send_delay(self.cfg.send_delay as i32);
         ui.set_pane(self.cfg.reading_pane);
+        ui.set_conversations(self.cfg.conversations);
         ui.set_tray_on(self.cfg.tray);
         ui.set_scale_pct(self.cfg.scale.map(|s| (s * 100.0).round() as i32).unwrap_or(0));
         ui.set_compact(self.cfg.compact);
@@ -448,6 +449,7 @@ impl State {
             unread_only: self.unread_only,
             search: &self.search,
             limit: self.limit,
+            threads: self.cfg.conversations,
         };
         let rows = store::list(&self.db, &q, &self.server_ids).unwrap_or_else(|e| {
             eprintln!("consulta: {e}");
@@ -478,6 +480,7 @@ impl State {
                     starred: r.flagged,
                     attach: r.has_attach,
                     checked: self.checked.contains(&r.id),
+                    count: r.count as i32,
                 }
             })
             .collect();
@@ -717,12 +720,22 @@ impl State {
     }
 
     /// Mensajes a los que afecta una acción: los marcados o el abierto.
+    /// Con conversaciones, cada mensaje arrastra a los de su hilo en la misma
+    /// carpeta: archivar o borrar desde la lista afecta a la conversación entera.
     fn targets(&self) -> Vec<i64> {
-        if self.checked.is_empty() {
-            self.selected.into_iter().collect()
-        } else {
-            self.checked.clone()
+        let base: Vec<i64> = if self.checked.is_empty() { self.selected.into_iter().collect() } else { self.checked.clone() };
+        if !self.cfg.conversations {
+            return base;
         }
+        let mut out: Vec<i64> = Vec::new();
+        for id in base {
+            for t in store::thread_in_folder(&self.db, id) {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+        out
     }
 
     fn bulk(&mut self, action: &str) {
@@ -851,6 +864,32 @@ impl State {
         ui.set_reading(true);
         let who = if full.row.from_name.is_empty() { full.row.from_addr.clone() } else { full.row.from_name.clone() };
         ui.set_r_subject(full.row.subject.clone().into());
+        // Conversación: el resto de mensajes del hilo, del más antiguo al más nuevo.
+        let thread: Vec<ThreadItem> = if self.cfg.conversations {
+            let rows = store::thread_of(&self.db, id);
+            if rows.len() > 1 {
+                rows.into_iter()
+                    .map(|(r, mid)| {
+                        let who = if r.from_name.is_empty() { r.from_addr.clone() } else { r.from_name.clone() };
+                        ThreadItem {
+                            id: r.id as i32,
+                            initial: initial_of(&who).into(),
+                            tone: tone_for(&r.from_addr),
+                            from: who.into(),
+                            date: util::short_date(r.date).into(),
+                            snippet: r.snippet.into(),
+                            unread: !r.seen,
+                            current: r.id == id || (!mid.is_empty() && mid == full.message_id),
+                        }
+                    })
+                    .collect()
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
+        ui.set_r_thread(ModelRc::new(VecModel::from(thread)));
         ui.set_r_from(who.clone().into());
         ui.set_r_from_addr(full.row.from_addr.clone().into());
         ui.set_r_initial(initial_of(&who).into());
@@ -927,10 +966,20 @@ impl State {
         }
         let count = full.body_html.as_deref().map(|h| images::sources(h).len().min(images::MAX_IMAGES)).unwrap_or(0);
         ui.set_r_image_count(count as i32);
-        if !full.row.seen {
-            let _ = store::set_flag_by_msgid(&self.db, &full.row.account, &full.message_id, "seen", true);
-            let _ = store::set_flags(&self.db, &full.row.account, &full.row.folder, full.row.uid, true, full.row.flagged);
-            self.send_to(&full.row.account, Cmd::SetSeen { id, on: true });
+        // Abrir marca como leído el mensaje y, con conversaciones, el resto del hilo en esta carpeta.
+        let siblings = if self.cfg.conversations { store::thread_in_folder(&self.db, id) } else { vec![id] };
+        let mut changed = false;
+        for sid in siblings {
+            let Some(m) = (if sid == id { Some(full.clone()) } else { store::get_full(&self.db, sid) }) else { continue };
+            if m.row.seen {
+                continue;
+            }
+            let _ = store::set_flag_by_msgid(&self.db, &m.row.account, &m.message_id, "seen", true);
+            let _ = store::set_flags(&self.db, &m.row.account, &m.row.folder, m.row.uid, true, m.row.flagged);
+            self.send_to(&m.row.account, Cmd::SetSeen { id: sid, on: true });
+            changed = true;
+        }
+        if changed {
             ui.set_r_unread(false);
             self.refresh_all();
         }
@@ -2419,6 +2468,20 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = s.cfg.save();
             s.ui().set_scale_pct(pct);
         });
+    });
+    ui.on_set_conversations(|on| {
+        with(|s| {
+            s.cfg.conversations = on;
+            let _ = s.cfg.save();
+            s.ui().set_conversations(on);
+            s.refresh_list();
+            if let Some(id) = s.selected {
+                s.show_message(id);
+            }
+        });
+    });
+    ui.on_open_in_thread(|id| {
+        with(|s| s.show_message(id as i64));
     });
     ui.on_set_layout(|pane, compact| {
         with(|s| {

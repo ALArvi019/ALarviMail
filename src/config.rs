@@ -116,6 +116,9 @@ pub struct Config {
     /// Panel de lectura al lado de la lista; si no, el mensaje ocupa su sitio.
     #[serde(default = "default_true")]
     pub reading_pane: bool,
+    /// Agrupar la lista por conversaciones.
+    #[serde(default = "default_true")]
+    pub conversations: bool,
     /// Filas de la lista más bajas y sin extracto.
     #[serde(default)]
     pub compact: bool,
@@ -188,6 +191,7 @@ impl Default for Config {
             scale: None,
             tray: false,
             compact: false,
+            conversations: true,
             accounts: vec![],
         }
     }

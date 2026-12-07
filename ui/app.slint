@@ -19,6 +19,19 @@ export struct MsgRow {
     starred: bool,
     attach: bool,
     checked: bool,
+    // Mensajes de la conversación (1 si va solo).
+    count: int,
+}
+
+export struct ThreadItem {
+    id: int,
+    initial: string,
+    tone: color,
+    from: string,
+    date: string,
+    snippet: string,
+    unread: bool,
+    current: bool,
 }
 
 export struct NavItem {
@@ -187,6 +200,19 @@ component MessageRow inherits Rectangle {
                     color: Theme.text;
                     font-weight: m.unread ? 700 : 400;
                     horizontal-stretch: 1;
+                }
+                if m.count > 1: Rectangle {
+                    y: 1px;
+                    width: cnt.preferred-width + 10px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: Theme.chip;
+                    cnt := Text {
+                        text: m.count;
+                        color: Theme.text-2;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
                 }
                 if m.attach: Icon {
                     d: Icons.attach;
@@ -391,6 +417,10 @@ export component AppWindow inherits Window {
     in property <bool> reading;
     in property <bool> r-loading;
     in property <string> r-subject;
+    // Resto de la conversación del mensaje abierto.
+    in property <[ThreadItem]> r-thread;
+    in property <bool> conversations: true;
+    callback set-conversations(bool);
     in property <string> r-from;
     in property <string> r-from-addr;
     in property <string> r-initial;
@@ -425,6 +455,7 @@ export component AppWindow inherits Window {
     in property <bool> pane: true;
     in property <bool> compact: false;
     callback set-layout(bool, bool);
+    callback open-in-thread(int);
     // Escala en porcentaje; 0 es la del sistema.
     in property <int> scale-pct;
     in property <bool> tray-on;
@@ -1293,6 +1324,59 @@ export component AppWindow inherits Window {
                                         color: Theme.text;
                                         wrap: word-wrap;
                                     }
+                                    // Conversación: los demás mensajes, plegados; el abierto va resaltado.
+                                    if root.r-thread.length > 1: VerticalLayout {
+                                        spacing: 2px;
+                                        for t in root.r-thread: Rectangle {
+                                            height: 46px;
+                                            border-radius: 8px;
+                                            background: t.current ? Theme.nav-selected : (th-ta.has-hover ? Theme.hover : Theme.chip);
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 12px;
+                                                spacing: 10px;
+                                                Avatar {
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: t.initial;
+                                                    tone: t.tone;
+                                                    size: 28px;
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal-stretch: 1;
+                                                    HorizontalLayout {
+                                                        Text {
+                                                            text: t.from;
+                                                            color: Theme.text;
+                                                            font-size: 13px;
+                                                            font-weight: t.unread || t.current ? 700 : 400;
+                                                            overflow: elide;
+                                                            horizontal-stretch: 1;
+                                                        }
+                                                        Text {
+                                                            text: t.date;
+                                                            color: Theme.text-2;
+                                                            font-size: 12px;
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: t.snippet;
+                                                        color: Theme.text-2;
+                                                        font-size: 12px;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                            }
+                                            th-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if (!t.current) {
+                                                        root.open-in-thread(t.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     HorizontalLayout {
                                         spacing: 12px;
                                         Avatar {
@@ -1596,6 +1680,13 @@ export component AppWindow inherits Window {
                 active: root.compact;
                 clicked => {
                     root.set-layout(root.pane, !root.compact);
+                }
+            }
+            Chip {
+                text: "Conversaciones";
+                active: root.conversations;
+                clicked => {
+                    root.set-conversations(!root.conversations);
                 }
             }
         }
