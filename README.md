@@ -165,7 +165,10 @@ Las listas y las indicaciones de la IA también se editan desde Ajustes.
 ```sh
 cargo run -- --offline   # abre la interfaz con la caché, sin conectar
 cargo test
+./scripts/medir-ram.sh target/debug/alarvimail 25   # memoria con 5000 mensajes de prueba
 ```
+
+La integración continua compila, pasa los tests y clippy, y mide la memoria en cada cambio: si la memoria propia pasa del límite, falla.
 
 Estructura:
 
