@@ -166,6 +166,12 @@ Las listas y las indicaciones de la IA también se editan desde Ajustes.
 cargo run -- --offline   # abre la interfaz con la caché, sin conectar
 cargo test
 ./scripts/medir-ram.sh target/debug/alarvimail 25   # memoria con 5000 mensajes de prueba
+
+# Tests de integración contra Dovecot (IMAP) y GreenMail (SMTP) en Docker
+./scripts/servidores-prueba.sh
+ALARVIMAIL_TEST_IMAP=127.0.0.1:31993 ALARVIMAIL_TEST_SMTP=127.0.0.1:3465 \
+  ALARVIMAIL_TEST_PASSWORD=clave cargo test -- --ignored
+./scripts/servidores-prueba.sh --parar
 ```
 
 La integración continua compila, pasa los tests y clippy, y mide la memoria en cada cambio: si la memoria propia pasa del límite, falla.

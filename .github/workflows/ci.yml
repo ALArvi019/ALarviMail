@@ -29,3 +29,34 @@ jobs:
         run: |
           ./scripts/medir-ram.sh target/debug/alarvimail 25 | tee ram.txt
           cat ram.txt >> "$GITHUB_STEP_SUMMARY"
+
+  integracion:
+    # Contra servidores de correo de prueba: Dovecot (IMAP) y GreenMail (SMTP).
+    runs-on: ubuntu-24.04
+    services:
+      dovecot:
+        image: dovecot/dovecot:2.4.5
+        env:
+          USER_PASSWORD: clave
+        ports:
+          - 31993:31993
+      greenmail:
+        image: greenmail/standalone:2.1.2
+        env:
+          GREENMAIL_OPTS: -Dgreenmail.setup.test.smtps -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=prueba:clave@localhost
+        ports:
+          - 3465:3465
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias del sistema
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig-dev libxkbcommon-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Esperar a los servidores
+        run: for i in $(seq 30); do (exec 3<>/dev/tcp/127.0.0.1/31993) 2>/dev/null && (exec 3<>/dev/tcp/127.0.0.1/3465) 2>/dev/null && break; sleep 1; done
+      - name: Tests de integración
+        env:
+          ALARVIMAIL_TEST_IMAP: 127.0.0.1:31993
+          ALARVIMAIL_TEST_SMTP: 127.0.0.1:3465
+          ALARVIMAIL_TEST_PASSWORD: clave
+        run: cargo test --locked -- --ignored --test-threads=1

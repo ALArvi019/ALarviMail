@@ -156,7 +156,17 @@ fn idle_loop(acc: &Account, client_id: &str, tx: &Sender<Cmd>, stop: &AtomicBool
     }
 }
 
+/// Solo en los tests de integración: el servidor de prueba usa un
+/// certificado propio.
+fn test_insecure() -> bool {
+    cfg!(test) && std::env::var_os("ALARVIMAIL_TEST_IMAP").is_some()
+}
+
 fn account_secret(acc: &Account) -> Result<String, String> {
+    #[cfg(test)]
+    if let Ok(p) = std::env::var("ALARVIMAIL_TEST_PASSWORD") {
+        return Ok(p);
+    }
     match acc.auth {
         AuthKind::Password => crate::secrets::get(&crate::secrets::password_key(&acc.id))
             .ok_or_else(|| "Falta la contraseña de la cuenta".to_string()),
@@ -185,11 +195,17 @@ fn open_session(acc: &Account, client_id: &str, token: &mut crate::oauth::Access
         .map_err(|e| format!("Sin conexión con {}: {e}", acc.imap_host))?;
     tcp.set_read_timeout(Some(Duration::from_secs(90))).ok();
     tcp.set_write_timeout(Some(Duration::from_secs(60))).ok();
-    let tls = native_tls::TlsConnector::new()
+    let mut tls_builder = native_tls::TlsConnector::builder();
+    if test_insecure() {
+        tls_builder.danger_accept_invalid_certs(true).danger_accept_invalid_hostnames(true);
+    }
+    let tls = tls_builder
+        .build()
         .map_err(|e| e.to_string())?
         .connect(&acc.imap_host, tcp)
         .map_err(|e| format!("TLS: {e}"))?;
     let mut client = imap::Client::new(tls);
+    client.debug = test_insecure() && std::env::var_os("ALARVIMAIL_TEST_DEBUG").is_some();
     client.read_greeting().map_err(imap_err)?;
     let user = acc.login().to_string();
     match acc.auth {
@@ -777,11 +793,21 @@ impl Worker {
                 (access_token(&self.acc, &id, &mut self.token)?, vec![Mechanism::Xoauth2])
             }
         };
-        let builder = match self.acc.smtp_security {
-            SmtpSecurity::Starttls => SmtpTransport::starttls_relay(&self.acc.smtp_host),
-            SmtpSecurity::Tls => SmtpTransport::relay(&self.acc.smtp_host),
-        }
-        .map_err(|e| e.to_string())?;
+        let builder = if test_insecure() {
+            use lettre::transport::smtp::client::{Tls, TlsParameters};
+            let params = TlsParameters::builder(self.acc.smtp_host.clone())
+                .dangerous_accept_invalid_certs(true)
+                .dangerous_accept_invalid_hostnames(true)
+                .build()
+                .map_err(|e| e.to_string())?;
+            SmtpTransport::builder_dangerous(&self.acc.smtp_host).tls(Tls::Wrapper(params))
+        } else {
+            match self.acc.smtp_security {
+                SmtpSecurity::Starttls => SmtpTransport::starttls_relay(&self.acc.smtp_host),
+                SmtpSecurity::Tls => SmtpTransport::relay(&self.acc.smtp_host),
+            }
+            .map_err(|e| e.to_string())?
+        };
         let mailer = builder
             .port(self.acc.smtp_port)
             .credentials(Credentials::new(self.acc.login().to_string(), secret))
@@ -836,5 +862,168 @@ impl Worker {
         std::fs::write(path, bytes).map_err(|e| format!("No se pudo guardar: {e}"))?;
         self.status(format!("Guardado en {path}"));
         Ok(())
+    }
+}
+
+/// Tests contra servidores de correo de prueba: Dovecot para IMAP y GreenMail
+/// para SMTP. Se ejecutan con
+/// `ALARVIMAIL_TEST_IMAP=127.0.0.1:31993 ALARVIMAIL_TEST_SMTP=127.0.0.1:3465 ALARVIMAIL_TEST_PASSWORD=clave cargo test -- --ignored`.
+/// En `scripts/servidores-prueba.sh` están los contenedores.
+#[cfg(test)]
+mod integracion {
+    use super::*;
+    use std::sync::mpsc::{channel, Receiver};
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    fn wait<T>(rx: &Receiver<Event>, secs: u64, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            if let Ok(ev) = rx.recv_timeout(Duration::from_millis(200)) {
+                if let Event::Error { text, .. } = &ev {
+                    panic!("error del hilo de la cuenta: {text}");
+                }
+                if let Some(v) = pick(&ev) {
+                    return v;
+                }
+            }
+        }
+        panic!("tiempo agotado esperando un evento");
+    }
+
+    fn split(hostport: &str) -> (String, u16) {
+        let (h, p) = hostport.rsplit_once(':').expect("host:puerto");
+        (h.to_string(), p.parse().unwrap())
+    }
+
+    fn synced(tx: &Sender<Cmd>, rx: &Receiver<Event>, folder: &str) {
+        tx.send(Cmd::SyncFolder(folder.into())).unwrap();
+        wait(rx, 30, |e| matches!(e, Event::Synced { .. }).then_some(()));
+    }
+
+    fn find(db: &rusqlite::Connection, role: &str, subject: &str) -> Option<store::Row> {
+        let accounts = vec!["it".to_string()];
+        let view = store::View::Role(role.into());
+        let q = store::Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 200, threads: false };
+        store::list(db, &q, &[]).unwrap().into_iter().find(|r| r.subject == subject)
+    }
+
+    #[test]
+    #[ignore]
+    fn ciclo_completo() {
+        let (imap_host, imap_port) = split(&std::env::var("ALARVIMAIL_TEST_IMAP").expect("falta ALARVIMAIL_TEST_IMAP"));
+        let smtp = std::env::var("ALARVIMAIL_TEST_SMTP").ok().map(|s| split(&s));
+        let tmp = std::env::temp_dir().join(format!("alarvimail-it-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("XDG_DATA_HOME", tmp.join("data"));
+        std::env::set_var("XDG_CONFIG_HOME", tmp.join("cfg"));
+        let (smtp_host, smtp_port) = smtp.clone().unwrap_or((imap_host.clone(), 465));
+        let acc: Account = toml::from_str(&format!(
+            r#"id = "it"
+            name = "Prueba"
+            email = "prueba@localhost"
+            username = "prueba"
+            imap_host = "{imap_host}"
+            imap_port = {imap_port}
+            smtp_host = "{smtp_host}"
+            smtp_port = {smtp_port}
+            smtp_security = "tls"
+            auth = "password""#
+        ))
+        .unwrap();
+        let run = std::process::id();
+        let subject = format!("Prueba de integración {run}");
+
+        // Mensaje de entrada, dejado en INBOX con APPEND.
+        let mut token = crate::oauth::AccessToken::default();
+        let mut s = open_session(&acc, "", &mut token).expect("no se puede entrar en el servidor IMAP");
+        let raw = format!(
+            "From: Ana <ana@example.com>\r\nTo: prueba@localhost\r\nSubject: =?utf-8?q?{}?=\r\nMessage-ID: <it-{run}@example.com>\r\nDate: Mon, 07 Dec 2026 10:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nCuerpo con tildes: canción, año.\r\n",
+            subject.replace(' ', "_").replace("ó", "=C3=B3")
+        );
+        s.append("INBOX", raw.as_bytes()).finish().unwrap();
+        let _ = s.logout();
+
+        let (ev_tx, ev_rx) = channel::<Event>();
+        let ev_tx = Mutex::new(ev_tx);
+        let sink: EventSink = Arc::new(move |ev| {
+            let _ = ev_tx.lock().unwrap().send(ev);
+        });
+        let (tx, rx) = channel();
+        let settings = Settings { initial_messages: 50, poll: Duration::from_secs(3600), notifications: false, google_client_id: String::new() };
+        spawn(acc, settings, rx, tx.clone(), sink);
+        let db = store::open().unwrap();
+
+        // Carpetas con su papel (SPECIAL-USE) y el mensaje en la caché.
+        tx.send(Cmd::SyncAll).unwrap();
+        wait(&ev_rx, 30, |e| matches!(e, Event::Synced { .. }).then_some(()));
+        for role in ["inbox", "sent", "drafts", "trash", "junk"] {
+            assert!(store::folder_by_role(&db, "it", role).is_some(), "falta la carpeta {role}");
+        }
+        let row = find(&db, "inbox", &subject).expect("el mensaje no ha llegado a la caché");
+        assert!(!row.seen);
+        assert_eq!(row.from_name, "Ana");
+
+        // Abrir: baja el cuerpo.
+        tx.send(Cmd::Open { id: row.id }).unwrap();
+        wait(&ev_rx, 30, |e| matches!(e, Event::BodyReady { id } if *id == row.id).then_some(()));
+        assert!(store::get_full(&db, row.id).unwrap().body_text.unwrap_or_default().contains("canción, año"));
+
+        // Banderas en el servidor: se borran en local y vuelven al sincronizar.
+        tx.send(Cmd::SetSeen { id: row.id, on: true }).unwrap();
+        tx.send(Cmd::SetFlagged { id: row.id, on: true }).unwrap();
+        synced(&tx, &ev_rx, "INBOX");
+        store::set_flags(&db, "it", "INBOX", row.uid, false, false).unwrap();
+        synced(&tx, &ev_rx, "INBOX");
+        let full = store::get_full(&db, row.id).unwrap();
+        assert!(full.row.seen && full.row.flagged, "las banderas no vienen del servidor");
+
+        // Búsqueda en el servidor.
+        tx.send(Cmd::Search { query: "canción".into(), seq: 7 }).unwrap();
+        let ids = wait(&ev_rx, 30, |e| if let Event::SearchResults { seq: 7, ids } = e { Some(ids.clone()) } else { None });
+        assert!(ids.contains(&row.id), "la búsqueda en el servidor no lo encuentra");
+
+        // Borrador sin destinatarios, guardado en la carpeta de borradores.
+        let draft_subject = format!("Borrador {run}");
+        let draft = crate::mail::Outgoing {
+            from_name: "Prueba".into(),
+            from_addr: "prueba@localhost".into(),
+            subject: draft_subject.clone(),
+            body: "Pendiente".into(),
+            ..Default::default()
+        };
+        tx.send(Cmd::SaveDraft { msg: Box::new(draft), replace: None }).unwrap();
+        let err = wait(&ev_rx, 30, |e| if let Event::DraftSaved { error } = e { Some(error.clone()) } else { None });
+        assert!(err.is_none(), "no se pudo guardar el borrador: {err:?}");
+        let drafts = store::folder_by_role(&db, "it", "drafts").unwrap();
+        synced(&tx, &ev_rx, &drafts);
+        assert!(find(&db, "drafts", &draft_subject).is_some(), "el borrador no está en el servidor");
+
+        // A la papelera: sale de INBOX y aparece en la papelera.
+        tx.send(Cmd::Move { id: row.id, to_role: "trash".into() }).unwrap();
+        wait(&ev_rx, 30, |e| matches!(e, Event::ListChanged).then_some(()));
+        synced(&tx, &ev_rx, "INBOX");
+        assert!(find(&db, "inbox", &subject).is_none(), "sigue en INBOX");
+        let trash = store::folder_by_role(&db, "it", "trash").unwrap();
+        synced(&tx, &ev_rx, &trash);
+        assert!(find(&db, "trash", &subject).is_some(), "no está en la papelera");
+
+        // Envío por SMTP, si hay servidor de prueba para ello.
+        if smtp.is_some() {
+            let o = crate::mail::Outgoing {
+                from_name: "Prueba".into(),
+                from_addr: "prueba@localhost".into(),
+                to: "prueba@localhost".into(),
+                subject: format!("Envío {run}"),
+                body: "Hola".into(),
+                ..Default::default()
+            };
+            tx.send(Cmd::Send(Box::new(o))).unwrap();
+            let sent = wait(&ev_rx, 30, |e| if let Event::Sent { error } = e { Some(error.clone()) } else { None });
+            assert!(sent.is_none(), "no se pudo enviar: {sent:?}");
+        }
+
+        tx.send(Cmd::Shutdown).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
