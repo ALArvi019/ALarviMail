@@ -226,9 +226,6 @@ msgstr "Compact"
 msgid "Conversaciones"
 msgstr "Conversations"
 
-msgid "Tamaño de la interfaz (se aplica al volver a abrir)"
-msgstr "Interface size (applies after reopening)"
-
 msgid "Icono en la bandeja del sistema (al cerrar, sigue en segundo plano)"
 msgstr "System tray icon (keeps running in the background when closed)"
 
@@ -585,3 +582,15 @@ msgstr "Show the side menu"
 
 msgid "Ocultar el menú lateral"
 msgstr "Hide the side menu"
+
+msgid "Tamaño de la interfaz"
+msgstr "Interface size"
+
+msgid "Como el sistema"
+msgstr "Same as the system"
+
+msgid "Ctrl + / Ctrl −"
+msgstr "Ctrl + / Ctrl −"
+
+msgid "Agrandar o reducir la interfaz (Ctrl 0, como el sistema)"
+msgstr "Make the interface bigger or smaller (Ctrl 0, as the system)"

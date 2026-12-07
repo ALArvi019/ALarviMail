@@ -110,6 +110,16 @@ fn schedule_time(opt: i32) -> i64 {
     }
 }
 
+/// Cambia la escala de una ventana sin tocar su tamaño en pantalla: con la
+/// escala nueva cabe más o menos interfaz en los mismos píxeles.
+fn zoom_window(w: &slint::Window, base: f32, zoom: i32) {
+    use slint::platform::WindowEvent;
+    let scale_factor = base * (100 + zoom) as f32 / 100.0;
+    w.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+    let size = slint::LogicalSize::from_physical(w.size(), scale_factor);
+    w.dispatch_event(WindowEvent::Resized { size });
+}
+
 /// Una dirección como se escribe en la cabecera, con el nombre entre
 /// comillas si lleva comas.
 fn format_address(name: &str, addr: &str) -> String {
@@ -245,6 +255,9 @@ struct State {
     ui: slint::Weak<AppWindow>,
     /// Tema oscuro aplicado ahora mismo.
     dark: bool,
+    /// Escala que da el sistema a la ventana, y el ajuste del usuario sobre ella en %.
+    base_scale: f32,
+    zoom: i32,
     /// Lista de destinatarios elegida al redactar, para avisar si se cambia.
     compose_list: Option<usize>,
     /// Lo que se iba a hacer cuando saltó el aviso de lista cambiada:
@@ -405,6 +418,14 @@ impl State {
         }
     }
 
+    /// Aplica el tamaño elegido a las ventanas abiertas, al momento.
+    fn apply_zoom(&self) {
+        zoom_window(self.ui().window(), self.base_scale, self.zoom);
+        if let Some(cw) = &self.cw {
+            zoom_window(cw.window(), self.base_scale, self.zoom);
+        }
+    }
+
     /// El cuerpo del mensaje se pinta sobre fondo claro.
     fn light_body(&self) -> bool {
         !self.dark || self.cfg.light_body
@@ -451,10 +472,9 @@ impl State {
         ui.set_language(self.cfg.language.clone().into());
         ui.set_conversations(self.cfg.conversations);
         ui.set_tray_on(self.cfg.tray);
-        ui.set_scale_pct(self.cfg.scale.map(|s| (s * 100.0).round() as i32).unwrap_or(0));
         ui.set_compact(self.cfg.compact);
         ui.set_nav_width(self.cfg.nav_width.clamp(200.0, 420.0));
-        ui.set_list_width(self.cfg.list_width.max(300.0));
+        ui.set_list_width(self.cfg.list_width.max(260.0));
         ui.set_nav_hidden(self.cfg.nav_hidden);
     }
 
@@ -1277,6 +1297,9 @@ impl State {
         self.update_signature_preview();
         let first = !ui.window().is_visible();
         let _ = ui.show();
+        if self.zoom != 0 {
+            zoom_window(ui.window(), self.base_scale, self.zoom);
+        }
         if first {
             ui.window().set_size(slint::LogicalSize::new(680.0, 720.0));
         }
@@ -2261,12 +2284,6 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     let cfg = Config::load();
-    // Escala elegida por el usuario; si no, la del sistema (HiDPI incluido).
-    if let Some(scale) = cfg.scale.filter(|s| (0.5..=4.0).contains(s)) {
-        if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
-            std::env::set_var("SLINT_SCALE_FACTOR", scale.to_string());
-        }
-    }
     let db = match store::open() {
         Ok(db) => db,
         Err(e) => {
@@ -2311,6 +2328,8 @@ fn main() -> Result<(), slint::PlatformError> {
         translation: None,
         show_translation: false,
         dark: false,
+        base_scale: 1.0,
+        zoom: 0,
         compose_list: None,
         after_list: None,
         cw: None,
@@ -2812,11 +2831,22 @@ fn main() -> Result<(), slint::PlatformError> {
             s.ui().set_language(lang);
         });
     });
-    ui.on_set_scale(|pct| {
+    ui.on_zoom_preview(|pct| {
         with(|s| {
-            s.cfg.scale = if pct <= 0 { None } else { Some(pct as f32 / 100.0) };
+            if s.zoom != pct {
+                s.zoom = pct;
+                s.apply_zoom();
+            }
+        });
+    });
+    ui.on_set_zoom(|pct| {
+        with(|s| {
+            s.zoom = pct.clamp(-50, 100);
+            s.cfg.zoom = Some(s.zoom);
+            s.cfg.scale = None;
             let _ = s.cfg.save();
-            s.ui().set_scale_pct(pct);
+            s.ui().set_zoom(s.zoom);
+            s.apply_zoom();
         });
     });
     ui.on_columns_changed(|| {
@@ -2980,6 +3010,40 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     ui.show()?;
+    // Tamaño de la interfaz sobre la escala del sistema. La antigua escala
+    // fija se pasa a este ajuste relativo.
+    with(|s| {
+        let ui = s.ui();
+        s.base_scale = ui.window().scale_factor();
+        s.zoom = s
+            .cfg
+            .zoom
+            .unwrap_or_else(|| s.cfg.scale.map(|sc| ((sc / s.base_scale - 1.0) * 100.0 / 5.0).round() as i32 * 5).unwrap_or(0))
+            .clamp(-50, 100);
+        ui.set_zoom(s.zoom);
+        if s.zoom != 0 {
+            s.apply_zoom();
+        }
+    });
+    // Si el sistema cambia de escala (otra pantalla, otros ajustes), se vuelve
+    // a aplicar el tamaño del usuario encima.
+    {
+        use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+        ui.window().on_winit_window_event(|_, ev| {
+            if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = ev {
+                let sf = *scale_factor as f32;
+                slint::Timer::single_shot(Duration::from_millis(0), move || {
+                    with(|s| {
+                        s.base_scale = sf;
+                        if s.zoom != 0 {
+                            s.apply_zoom();
+                        }
+                    });
+                });
+            }
+            EventResult::Propagate
+        });
+    }
     if let Some(uri) = mailto {
         with(|s| s.remote(&uri));
     }

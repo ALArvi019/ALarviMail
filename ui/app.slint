@@ -1,4 +1,4 @@
-import { TextEdit, ListView, ScrollView, Palette, Switch } from "std-widgets.slint";
+import { TextEdit, ListView, ScrollView, Palette, Switch, Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Tip, TipLayer, Icon, IconButton, Pill, Field, Chip, Avatar, Splitter } from "widgets.slint";
@@ -269,10 +269,13 @@ component MessageRow inherits Rectangle {
 component Dialog inherits Rectangle {
     in property <string> title;
     in property <length> panel-width: 520px;
+    // Casi transparente, para ver la interfaz de detrás mientras se ajusta.
+    in property <bool> see-through: false;
     callback close;
-    background: Theme.scrim;
+    background: see-through ? transparent : Theme.scrim;
     TouchArea { }
     Rectangle {
+        opacity: root.see-through ? 0.3 : 1;
         width: min(root.panel-width, root.width - 40px);
         height: min(head.preferred-height + body.preferred-height + 20px, root.height - 40px);
         border-radius: 16px;
@@ -476,12 +479,15 @@ export component AppWindow inherits Window {
     callback set-layout(bool, bool);
     callback open-in-thread(int);
     // Escala en porcentaje; 0 es la del sistema.
-    in property <int> scale-pct;
+    // Tamaño de la interfaz respecto al del sistema, en %, de -50 a +100.
+    in-out property <int> zoom: 0;
+    in-out property <bool> zoom-dragging: false;
+    callback zoom-preview(int);
+    callback set-zoom(int);
     in property <string> language: "system";
     callback set-language(string);
     in property <bool> tray-on;
     callback set-tray(bool);
-    callback set-scale(int);
     callback close-reading();
     in property <[AttachItem]> r-attachments;
     in property <[string]> r-links;
@@ -568,6 +574,25 @@ export component AppWindow inherits Window {
 
     // Atajos de teclado al estilo Gmail cuando no se escribe en un campo.
     keys := FocusScope {
+        // Ctrl + y Ctrl − cambian el tamaño de la interfaz, y Ctrl 0 lo
+        // devuelve al del sistema, también escribiendo en un campo.
+        capture-key-pressed(event) => {
+            if (event.modifiers.control && !event.modifiers.alt) {
+                if (event.text == "+" || event.text == "=") {
+                    root.set-zoom(min(100, root.zoom + 10));
+                    return accept;
+                }
+                if (event.text == "-") {
+                    root.set-zoom(max(-50, root.zoom - 10));
+                    return accept;
+                }
+                if (event.text == "0") {
+                    root.set-zoom(0);
+                    return accept;
+                }
+            }
+            return reject;
+        }
         key-pressed(event) => {
             if (root.account-open || root.settings-open || root.list-open || root.confirm-open || root.help-open) {
                 if (event.text == Key.Escape) {
@@ -910,7 +935,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         max-width: 760px;
-                        min-width: 300px;
+                        min-width: 160px;
                         horizontal-stretch: 1;
                         border-radius: 24px;
                         background: search-input.has-focus ? Theme.input-bg-focus : Theme.input-bg;
@@ -1082,7 +1107,7 @@ export component AppWindow inherits Window {
                     // Sin panel de lectura, la lista ocupa todo y se oculta al leer.
                     Rectangle {
                         property <bool> shown: root.pane || !root.reading;
-                        min-width: self.shown ? 300px : 0px;
+                        min-width: self.shown ? 260px : 0px;
                         max-width: !self.shown ? 0px : root.pane ? root.list-width : 100000px;
                         preferred-width: root.pane ? root.list-width : 100000px;
                         horizontal-stretch: root.pane ? 0 : 100;
@@ -1235,8 +1260,8 @@ export component AppWindow inherits Window {
 
                     if root.pane: Splitter {
                         value <=> root.list-width;
-                        min-value: 300px;
-                        max-value: max(300px, root.width - (root.nav-hidden ? 0px : root.nav-width) - 460px);
+                        min-value: 260px;
+                        max-value: max(260px, root.width - (root.nav-hidden ? 0px : root.nav-width) - 360px);
                         released => {
                             root.columns-changed();
                         }
@@ -1249,7 +1274,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         property <bool> shown: root.pane || root.reading;
                         horizontal-stretch: self.shown ? 3 : 0;
-                        min-width: self.shown ? 420px : 0px;
+                        min-width: self.shown ? 320px : 0px;
                         max-width: self.shown ? 100000px : 0px;
                         border-radius: 16px;
                         background: Theme.surface;
@@ -1756,6 +1781,7 @@ export component AppWindow inherits Window {
     if root.settings-open: Dialog {
         title: @tr("Ajustes");
         panel-width: 760px;
+        see-through: root.zoom-dragging;
         close => {
             root.settings-open = false;
         }
@@ -1882,18 +1908,44 @@ export component AppWindow inherits Window {
             }
         }
         Text {
-            text: @tr("Tamaño de la interfaz (se aplica al volver a abrir)");
+            text: @tr("Tamaño de la interfaz") + ": " + (root.zoom > 0 ? "+" : "") + root.zoom + " %";
             color: Theme.text-2;
             font-size: 13px;
         }
         HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            for pct in [0, 100, 115, 125, 150]: Chip {
-                text: pct == 0 ? @tr("Sistema") : pct + " %";
-                active: root.scale-pct == pct;
+            spacing: 12px;
+            Text {
+                text: "A";
+                font-size: 12px;
+                color: Theme.text-2;
+                vertical-alignment: center;
+            }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: -50;
+                maximum: 100;
+                step: 5;
+                value: root.zoom;
+                changed(v) => {
+                    root.zoom-dragging = true;
+                    root.zoom-preview(Math.round(v / 5) * 5);
+                }
+                released(v) => {
+                    root.zoom-dragging = false;
+                    root.set-zoom(Math.round(v / 5) * 5);
+                }
+            }
+            Text {
+                text: "A";
+                font-size: 20px;
+                color: Theme.text-2;
+                vertical-alignment: center;
+            }
+            Pill {
+                text: @tr("Como el sistema");
+                enabled: root.zoom != 0;
                 clicked => {
-                    root.set-scale(pct);
+                    root.set-zoom(0);
                 }
             }
         }
@@ -2204,6 +2256,7 @@ export component AppWindow inherits Window {
         for row in [
             { k: @tr("j  k  o flechas"), d: @tr("Siguiente o anterior") },
             { k: @tr("c"), d: @tr("Redactar") },
+            { k: @tr("Ctrl + / Ctrl −"), d: @tr("Agrandar o reducir la interfaz (Ctrl 0, como el sistema)") },
             { k: "/", d: @tr("Buscar") },
             { k: @tr("r"), d: @tr("Responder") },
             { k: @tr("a"), d: @tr("Responder a todos") },
