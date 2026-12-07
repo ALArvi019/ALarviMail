@@ -807,17 +807,38 @@ impl State {
 
     // Redactar
 
+    /// Remitentes posibles: cada cuenta y sus alias, como (cuenta, nombre, dirección).
+    fn senders(&self) -> Vec<(usize, String, String)> {
+        let mut out = Vec::new();
+        for (i, a) in self.cfg.accounts.iter().enumerate() {
+            out.push((i, a.name.clone(), a.email.clone()));
+            for alias in &a.aliases {
+                for (n, addr) in util::parse_addresses(alias) {
+                    out.push((i, if n.is_empty() { a.name.clone() } else { n }, addr));
+                }
+            }
+        }
+        out
+    }
+
+    /// Cuenta y remitente elegidos en la ventana de redactar.
+    fn sender(&self) -> Option<(Account, String, String)> {
+        let cw = self.cwh()?;
+        let (i, name, addr) = self.senders().get(cw.get_c_from().max(0) as usize)?.clone();
+        Some((self.cfg.accounts.get(i)?.clone(), name, addr))
+    }
+
     fn compose_account_index(&self, account: &str) -> usize {
-        self.cfg.accounts.iter().position(|a| a.id == account).unwrap_or(0)
+        let Some(acc) = self.cfg.accounts.iter().position(|a| a.id == account) else { return 0 };
+        self.senders().iter().position(|s| s.0 == acc).unwrap_or(0)
     }
 
     fn update_signature_preview(&self) {
         let Some(ui) = self.cwh() else { return };
-        let idx = ui.get_c_from().max(0) as usize;
         let preview = self
-            .cfg
-            .accounts
-            .get(idx)
+            .sender()
+            .map(|s| s.0)
+            .as_ref()
             .map(|a| if a.signature_html.trim().is_empty() { String::new() } else { util::html_to_text(&a.signature_html) })
             .unwrap_or_default();
         ui.set_c_signature_preview(preview.into());
@@ -876,7 +897,7 @@ impl State {
         }
         let cw = ComposeWindow::new().expect("ventana de redacción");
         cw.invoke_apply_theme(self.is_dark());
-        let from: Vec<SharedString> = self.cfg.accounts.iter().map(|a| a.email.clone().into()).collect();
+        let from: Vec<SharedString> = self.senders().into_iter().map(|(_, _, addr)| addr.into()).collect();
         cw.set_from_options(ModelRc::new(VecModel::from(from)));
         let groups: Vec<SharedString> = self.cfg.recipient_lists.iter().map(list_label).collect();
         cw.set_groups(ModelRc::new(VecModel::from(groups)));
@@ -1040,7 +1061,7 @@ impl State {
         self.send_timer = None;
         self.send_left = 0;
         let draft_id = self.compose.draft_id;
-        let account = self.cwh().and_then(|c| self.cfg.accounts.get(c.get_c_from().max(0) as usize).map(|a| a.id.clone()));
+        let account = self.sender().map(|s| s.0.id);
         if let Some(acc) = account {
             if save {
                 if let Ok(o) = self.outgoing() {
@@ -1181,7 +1202,13 @@ impl State {
         let when = util::long_date(full.row.date);
         let body_text = full.body_text.clone().unwrap_or_else(|| full.row.snippet.clone());
         let subject = full.row.subject.clone();
-        let mine = |a: &str| a.to_lowercase().contains(&acc.email.to_lowercase());
+        let own: Vec<String> = std::iter::once(acc.email.to_lowercase())
+            .chain(acc.aliases.iter().flat_map(|x| util::parse_addresses(x)).map(|(_, a)| a.to_lowercase()))
+            .collect();
+        let mine = |a: &str| {
+            let a = a.to_lowercase();
+            own.iter().any(|o| a.contains(o.as_str()))
+        };
         if mode == "forward" {
             let subj = if subject.to_lowercase().starts_with("fwd:") || subject.to_lowercase().starts_with("rv:") {
                 subject.clone()
@@ -1244,6 +1271,16 @@ impl State {
             draft_id: None,
         };
         self.open_compose(&acc.id, &format!("Responder: {subject}"), &to, &cc, &subj, "", ctx);
+        // Si te escribieron a un alias, se responde desde ese alias.
+        let seen = format!("{} {}", full.to_addrs, full.cc_addrs).to_lowercase();
+        if let (Some(cw), Some(pos)) = (
+            self.cwh(),
+            self.senders().iter().position(|(i, _, addr)| {
+                self.cfg.accounts.get(*i).is_some_and(|a| a.id == acc.id) && *addr != acc.email && seen.contains(&addr.to_lowercase())
+            }),
+        ) {
+            cw.set_c_from(pos as i32);
+        }
     }
 
     /// Valida y arranca la cuenta atrás. El mensaje se construye al acabar,
@@ -1290,11 +1327,10 @@ impl State {
 
     fn outgoing(&self) -> Result<mail::Outgoing, String> {
         let ui = self.cwh().ok_or("sin ventana de redacción")?;
-        let idx = ui.get_c_from().max(0) as usize;
-        let acc = self.cfg.accounts.get(idx).ok_or("sin cuenta")?;
+        let (acc, from_name, from_addr) = self.sender().ok_or("sin cuenta")?;
         Ok(mail::Outgoing {
-            from_name: acc.name.clone(),
-            from_addr: acc.email.clone(),
+            from_name,
+            from_addr,
             to: ui.get_c_to().to_string(),
             cc: ui.get_c_cc().to_string(),
             bcc: ui.get_c_bcc().to_string(),
@@ -1312,8 +1348,7 @@ impl State {
     fn do_send(&mut self) {
         let Some(ui) = self.cwh() else { return };
         ui.set_c_countdown(0);
-        let idx = ui.get_c_from().max(0) as usize;
-        let Some(acc_id) = self.cfg.accounts.get(idx).map(|a| a.id.clone()) else { return };
+        let Some(acc_id) = self.sender().map(|s| s.0.id) else { return };
         let o = match self.outgoing() {
             Ok(o) => o,
             Err(e) => {
@@ -1354,6 +1389,7 @@ impl State {
                 client_secret: "".into(),
                 authorized: secrets::get(&secrets::refresh_key(&a.id)).is_some(),
                 save_sent: a.save_sent_copy,
+                aliases: a.aliases.join(", ").into(),
             },
             None => AccountForm {
                 imap_port: "993".into(),
@@ -1412,6 +1448,10 @@ impl State {
             signature_html: f.signature.to_string(),
             color,
             save_sent_copy: f.save_sent,
+            aliases: util::parse_addresses(&f.aliases)
+                .into_iter()
+                .map(|(n, a)| if n.is_empty() { a } else { format!("{n} <{a}>") })
+                .collect(),
         })
     }
 

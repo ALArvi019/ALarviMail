@@ -49,6 +49,11 @@ pub struct Account {
     /// Guardar copia en Enviados por IMAP (Gmail ya lo hace solo).
     #[serde(default)]
     pub save_sent_copy: bool,
+    /// Otras direcciones desde las que se puede enviar con esta cuenta,
+    /// `Nombre <dir>` o solo la dirección. En Gmail tienen que estar dadas de
+    /// alta en «Enviar como».
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 impl Account {

@@ -70,6 +70,7 @@ export struct AccountForm {
     client-secret: string,
     authorized: bool,
     save-sent: bool,
+    aliases: string,
 }
 
 component NavRow inherits Rectangle {
@@ -1819,6 +1820,11 @@ export component AppWindow inherits Window {
                 Field {
                     label: "Usuario (si no es el correo)";
                     text <=> root.form.username;
+                }
+                Field {
+                    label: "Alias para enviar, separados por comas (en Gmail, los de «Enviar como»)";
+                    placeholder: "Soporte <soporte@example.com>, ventas@example.com";
+                    text <=> root.form.aliases;
                 }
                 Switch {
                     text: "Guardar copia en Enviados (Gmail ya lo hace solo)";
