@@ -310,6 +310,10 @@ struct State {
     html_ratio: f32,
     /// Citas y firmas desplegadas en el correo abierto.
     html_quotes: bool,
+    /// Mensaje al que ya se ha bajado en el lector, y si se ha vuelto a
+    /// bajar con su correo con diseño ya pintado.
+    scrolled_to: Option<i64>,
+    html_painted: Option<i64>,
     /// Bandeja de salida: comprobación periódica y envíos en marcha.
     outbox_timer: Option<slint::Timer>,
     in_flight: std::collections::HashSet<i64>,
@@ -509,6 +513,18 @@ impl State {
         ui.set_r_html_cut(r.truncated);
         ui.set_r_html_pending(false);
         ui.set_r_html_on(true);
+        // Con el correo pintado el contenido crece: se vuelve a bajar hasta
+        // el mensaje cuando la interfaz ya lo ha colocado.
+        if self.html_painted != Some(r.id) {
+            self.html_painted = Some(r.id);
+            slint::Timer::single_shot(Duration::from_millis(30), || {
+                with(|s| {
+                    let ui = s.ui();
+                    ui.set_r_scroll_seq(ui.get_r_scroll_seq() + 1);
+                });
+            });
+        }
+
     }
 
     /// Descarga y muestra las imágenes del mensaje abierto. Con `ask`, si el
@@ -1210,6 +1226,11 @@ impl State {
             vec![]
         };
         ui.set_r_thread(ModelRc::new(VecModel::from(thread)));
+        if self.scrolled_to != Some(id) {
+            self.scrolled_to = Some(id);
+            self.html_painted = None;
+            ui.set_r_scroll_seq(ui.get_r_scroll_seq() + 1);
+        }
         ui.set_r_from(who.clone().into());
         ui.set_r_from_addr(full.row.from_addr.clone().into());
         ui.set_r_initial(initial_of(&who).into());
@@ -2550,6 +2571,8 @@ fn main() -> Result<(), slint::PlatformError> {
         html_links: Vec::new(),
         html_ratio: 1.0,
         html_quotes: false,
+        scrolled_to: None,
+        html_painted: None,
         in_flight: std::collections::HashSet::new(),
         synced: HashMap::new(),
         send_timer: None,
@@ -3121,6 +3144,8 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_close_reading(|| {
         with(|s| {
             s.html_off();
+            s.scrolled_to = None;
+            s.html_painted = None;
             s.selected = None;
             let ui = s.ui();
             ui.set_reading(false);

@@ -454,6 +454,8 @@ export component AppWindow inherits Window {
     in property <bool> r-has-html;
     // Correo HTML pintado con su diseño: imagen, tamaño lógico y si se cortó.
     in property <bool> r-html-available;
+    // Cambia cada vez que el lector debe bajar hasta el mensaje abierto.
+    in property <int> r-scroll-seq;
     in property <bool> r-html-on;
     in property <bool> r-html-pending;
     in property <bool> r-html-cut;
@@ -1439,6 +1441,16 @@ export component AppWindow inherits Window {
                             flick := Flickable {
                                 vertical-stretch: 1;
                                 content-height: body-col.preferred-height;
+                                // Al abrir un mensaje de una conversación larga, se baja
+                                // hasta él: la tira con los anteriores queda arriba.
+                                property <int> scroll-seq: root.r-scroll-seq;
+                                changed scroll-seq => {
+                                    if root.r-thread.length > 1 {
+                                        self.content-y = max(min(0px, self.height - self.content-height), 8px - msg-head.y);
+                                    } else {
+                                        self.content-y = 0;
+                                    }
+                                }
                                 body-col := VerticalLayout {
                                     width: flick.width;
                                     padding: 24px;
@@ -1503,7 +1515,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    HorizontalLayout {
+                                    msg-head := HorizontalLayout {
                                         spacing: 12px;
                                         Avatar {
                                             name: root.r-initial;
