@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Para lanzarla a mano si GitHub no la arranca con el push.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
