@@ -374,22 +374,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod volcado {
-    use super::*;
-    #[test]
-    #[ignore]
-    fn volcar_con_imagenes() {
-        let html = std::fs::read_to_string(std::env::var("HTML").unwrap()).unwrap();
-        let imgs: Vec<(String, Arc<Vec<u8>>)> = crate::images::sources(&html)
-            .into_iter()
-            .filter_map(|u| crate::images::download(&u).map(|b| (u, Arc::new(b))))
-            .collect();
-        eprintln!("imagenes {}", imgs.len());
-        let (tx, rx) = channel();
-        let v = HtmlView::new(move |r| tx.send(r).unwrap());
-        v.render(1, 1, Arc::new(html), 700.0, 1.0, imgs, std::env::var("OSCURO").is_ok(), true);
-        let r = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
-        image::save_buffer(std::env::var("OUT").unwrap(), &r.rgb, r.px_width, r.px_height, image::ColorType::Rgb8).unwrap();
-    }
-}
