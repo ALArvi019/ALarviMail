@@ -311,6 +311,8 @@ struct State {
     html_ratio: f32,
     /// Citas y firmas desplegadas en el correo abierto.
     html_quotes: bool,
+    /// Mensajes cuya conversación ya se ha pedido al servidor.
+    thread_asked: std::collections::HashSet<i64>,
     /// Complementos instalados, sus botones para el mensaje abierto y de qué mensaje son.
     plugins: Arc<Vec<plugins::Plugin>>,
     plugin_buttons: Vec<plugins::Button>,
@@ -1318,6 +1320,12 @@ impl State {
         if let Some(full) = store::get_full(&self.db, id) {
             if full.body_text.is_some() {
                 self.ask_plugins(&full);
+            }
+            // Si responde a mensajes que no están en la caché (más antiguos
+            // que lo sincronizado), se piden al servidor una vez.
+            let refs = full.refs.split_whitespace().count().max(!full.in_reply_to.trim().is_empty() as usize);
+            if refs > 0 && ui.get_r_thread().row_count() <= refs && self.thread_asked.insert(id) {
+                self.send_to(&full.row.account, Cmd::FetchThread { id });
             }
         }
         if self.scrolled_to != Some(id) {
@@ -2529,6 +2537,11 @@ impl State {
                     }
                 }
             },
+            Event::ThreadFetched { id } => {
+                if self.selected == Some(id) {
+                    self.show_message(id);
+                }
+            }
             Event::SearchResults { seq, ids } => {
                 if seq == self.search_seq {
                     self.server_ids.extend(ids);
@@ -2668,6 +2681,7 @@ fn main() -> Result<(), slint::PlatformError> {
         html_ratio: 1.0,
         html_quotes: false,
         scrolled_to: None,
+        thread_asked: Default::default(),
         plugins: Arc::new(plugins::load()),
         plugin_buttons: Vec::new(),
         plugin_for: None,

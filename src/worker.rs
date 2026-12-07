@@ -37,6 +37,9 @@ pub enum Cmd {
     /// Envío de la bandeja de salida (programado o pendiente de conexión).
     SendQueued { outbox_id: i64, msg: Box<crate::mail::Outgoing> },
     Search { query: String, seq: u64 },
+    /// Trae del servidor los mensajes de la conversación de `id` que no están
+    /// en la caché: los anteriores a los que responde y las respuestas.
+    FetchThread { id: i64 },
     SaveAttachment { id: i64, index: usize, path: String },
     Authorize,
     Shutdown,
@@ -59,6 +62,8 @@ pub enum Event {
     InlineImages { id: i64, parts: Vec<(String, Vec<u8>)> },
     QueuedSent { outbox_id: i64, error: Option<String> },
     SearchResults { seq: u64, ids: Vec<i64> },
+    /// Han llegado mensajes de la conversación de `id`.
+    ThreadFetched { id: i64 },
     Authorized { error: Option<String> },
 }
 
@@ -429,6 +434,7 @@ impl Worker {
                 r?;
             }
             Cmd::Search { query, seq } => self.search(&query, seq)?,
+            Cmd::FetchThread { id } => self.fetch_thread(id)?,
             Cmd::SaveAttachment { id, index, path } => self.save_attachment(id, index, &path)?,
             Cmd::Authorize => {
                 let r = self.authorize();
@@ -851,6 +857,53 @@ impl Worker {
         let ids = uids.iter().filter_map(|u| store::find_id(&self.db, &acc, &folder, *u)).collect();
         self.emit(Event::SearchResults { seq, ids });
         self.status("");
+        Ok(())
+    }
+
+    fn fetch_thread(&mut self, id: i64) -> Result<(), String> {
+        let Some(full) = store::get_full(&self.db, id) else { return Ok(()) };
+        let acc = self.acc.id.clone();
+        // Identificadores de la cadena: a los que responde y el propio.
+        let mut ids: Vec<String> = Vec::new();
+        for raw in full.refs.split_whitespace().chain(full.in_reply_to.split_whitespace()).chain([full.message_id.as_str()]) {
+            let mid = raw.trim().trim_start_matches('<').trim_end_matches('>').to_string();
+            if !mid.is_empty() && !mid.contains('"') && !ids.contains(&mid) {
+                ids.push(mid);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        // La raíz de la conversación: sus respuestas la llevan en References.
+        let root = ids[0].clone();
+        ids.truncate(12);
+        let mut terms: Vec<String> = ids.iter().map(|m| format!("HEADER Message-ID {}", quote(m))).collect();
+        terms.push(format!("HEADER References {}", quote(&root)));
+        let criteria = terms.iter().skip(1).fold(terms[0].clone(), |acc, t| format!("OR {acc} {t}"));
+        // En Gmail, «Todos» tiene los recibidos y los enviados. En otros
+        // servidores se mira en la bandeja de entrada y en enviados.
+        let folders: Vec<String> = if self.acc.is_gmail() {
+            store::folder_by_role(&self.db, &acc, "all").into_iter().collect()
+        } else {
+            ["inbox", "sent"].iter().filter_map(|r| store::folder_by_role(&self.db, &acc, r)).collect()
+        };
+        let mut added = false;
+        for folder in folders {
+            self.select(&folder)?;
+            let s = self.session.as_mut().unwrap();
+            let found: HashSet<u32> = s.uid_search(&criteria).map_err(imap_err)?;
+            let mut missing: Vec<u32> = found.into_iter().filter(|u| !store::has_uid(&self.db, &acc, &folder, *u)).collect();
+            missing.sort_unstable_by(|a, b| b.cmp(a));
+            missing.truncate(60);
+            for chunk in missing.chunks(CHUNK as usize) {
+                let set = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+                self.fetch_headers(&folder, &set, true)?;
+                added = true;
+            }
+        }
+        if added {
+            self.emit(Event::ThreadFetched { id });
+        }
         Ok(())
     }
 
