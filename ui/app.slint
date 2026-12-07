@@ -378,7 +378,7 @@ export component AppWindow inherits Window {
     resize-border-width: root.is-maximized ? 0 : 6px;
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 860px;
+    min-width: 660px;
     min-height: 540px;
     background: Theme.bg;
     default-font-size: 14px;
@@ -391,6 +391,7 @@ export component AppWindow inherits Window {
     callback win-close();
     callback win-resized();
     changed width => {
+        root.narrow = self.width < 940px;
         root.win-resized();
     }
 
@@ -461,6 +462,15 @@ export component AppWindow inherits Window {
     in property <length> r-html-h;
     callback body-resized(length);
     callback html-click(length, length);
+    pure callback html-link-at(length, length) -> bool;
+    // Citas y firmas plegadas, con un botón para desplegarlas.
+    in property <bool> r-has-quotes;
+    in property <bool> r-quotes-open;
+    callback toggle-quotes();
+    // Remitente al que preguntar si mostrar siempre sus imágenes.
+    in property <string> r-ask-images;
+    callback images-always(bool);
+    in property <bool> r-html-dark;
     callback toggle-html();
     in property <string> r-web-label: "Ver en el navegador";
     in property <bool> r-in-inbox;
@@ -483,6 +493,9 @@ export component AppWindow inherits Window {
     in-out property <length> nav-width: 248px;
     in-out property <length> list-width: 430px;
     in-out property <bool> nav-hidden: false;
+    // Con la ventana estrecha la barra lateral se aparta sola.
+    in-out property <bool> narrow: false;
+    property <bool> nav-shown: !root.nav-hidden && !root.narrow;
     callback columns-changed();
     // Aspecto de la lista: panel de lectura al lado y filas compactas.
     in property <bool> pane: true;
@@ -700,9 +713,9 @@ export component AppWindow inherits Window {
         }
 
         HorizontalLayout {
-            padding-left: root.nav-hidden ? 12px : 0px;
+            padding-left: root.nav-shown ? 0px : 12px;
             // Barra lateral
-            if !root.nav-hidden: VerticalLayout {
+            if root.nav-shown: VerticalLayout {
                 width: root.nav-width;
                 padding-top: 10px;
                 padding-left: 8px;
@@ -904,7 +917,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if !root.nav-hidden: Splitter {
+            if root.nav-shown: Splitter {
                 value <=> root.nav-width;
                 min-value: 200px;
                 max-value: 420px;
@@ -930,13 +943,13 @@ export component AppWindow inherits Window {
                     IconButton {
                         y: (parent.height - self.height) / 2;
                         icon: Icons.menu;
-                        tooltip: root.nav-hidden ? @tr("Mostrar el menú lateral") : @tr("Ocultar el menú lateral");
+                        tooltip: root.nav-shown ? @tr("Ocultar el menú lateral") : @tr("Mostrar el menú lateral");
                         clicked => {
-                            root.nav-hidden = !root.nav-hidden;
+                            root.nav-hidden = root.nav-shown;
                             root.columns-changed();
                         }
                     }
-                    if root.nav-hidden: IconButton {
+                    if !root.nav-shown: IconButton {
                         y: (parent.height - self.height) / 2;
                         icon: Icons.edit;
                         tooltip: @tr("Redactar");
@@ -1272,7 +1285,7 @@ export component AppWindow inherits Window {
                     if root.pane: Splitter {
                         value <=> root.list-width;
                         min-value: 260px;
-                        max-value: max(260px, root.width - (root.nav-hidden ? 0px : root.nav-width) - 360px);
+                        max-value: max(260px, root.width - (root.nav-shown ? root.nav-width : 0px) - 360px);
                         released => {
                             root.columns-changed();
                         }
@@ -1633,7 +1646,7 @@ export component AppWindow inherits Window {
                                             height: root.r-html-h;
                                             border-radius: 8px;
                                             clip: true;
-                                            background: #ffffff;
+                                            background: root.r-html-dark ? #1f1f1f : #ffffff;
                                             Image {
                                                 x: 0;
                                                 y: 0;
@@ -1642,9 +1655,38 @@ export component AppWindow inherits Window {
                                                 source: root.r-html-img;
                                             }
                                             TouchArea {
+                                                mouse-cursor: root.html-link-at(self.mouse-x, self.mouse-y) ? MouseCursor.pointer : MouseCursor.default;
                                                 clicked => {
                                                     root.html-click(self.mouse-x, self.mouse-y);
                                                 }
+                                            }
+                                        }
+                                        if root.r-html-on && root.r-has-quotes: HorizontalLayout {
+                                            alignment: start;
+                                            padding-top: 6px;
+                                            Rectangle {
+                                                width: 40px;
+                                                height: 20px;
+                                                border-radius: 10px;
+                                                background: q-ta.has-hover ? Theme.hover : Theme.chip;
+                                                Text {
+                                                    text: "···";
+                                                    color: Theme.text-2;
+                                                    font-size: 16px;
+                                                    font-weight: 700;
+                                                }
+                                                q-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.toggle-quotes();
+                                                    }
+                                                }
+                                            }
+                                            Text {
+                                                text: root.r-quotes-open ? @tr("  Ocultar el texto citado") : @tr("  Mostrar el texto citado y la firma");
+                                                color: Theme.text-3;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
                                             }
                                         }
                                         if root.r-html-on && root.r-html-cut: Text {
@@ -1734,6 +1776,28 @@ export component AppWindow inherits Window {
                                                 if (!root.r-images-loading) {
                                                     root.load-images();
                                                 }
+                                            }
+                                        }
+                                    }
+                                    if root.r-ask-images != "": HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        Text {
+                                            text: @tr("Mostrar siempre las imágenes de {}?", root.r-ask-images);
+                                            color: Theme.text-2;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                        Chip {
+                                            text: @tr("Sí, siempre");
+                                            clicked => {
+                                                root.images-always(true);
+                                            }
+                                        }
+                                        Chip {
+                                            text: @tr("Solo esta vez");
+                                            clicked => {
+                                                root.images-always(false);
                                             }
                                         }
                                     }

@@ -603,3 +603,18 @@ msgstr "View with its design"
 
 msgid "El mensaje sigue. Pulsa el botón de vista de texto para leerlo entero."
 msgstr "The message continues. Use the text view button to read all of it."
+
+msgid "  Ocultar el texto citado"
+msgstr "  Hide the quoted text"
+
+msgid "  Mostrar el texto citado y la firma"
+msgstr "  Show the quoted text and signature"
+
+msgid "Mostrar siempre las imágenes de {}?"
+msgstr "Always show images from {}?"
+
+msgid "Sí, siempre"
+msgstr "Yes, always"
+
+msgid "Solo esta vez"
+msgstr "Just this time"

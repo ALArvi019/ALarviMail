@@ -132,6 +132,9 @@ pub struct Config {
     /// Correos HTML con su diseño, pintados como en el navegador. Si no, como texto.
     #[serde(default = "default_true")]
     pub html_view: bool,
+    /// Remitentes cuyas imágenes se muestran sin preguntar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images_from: Vec<String>,
     /// Ancho de la barra lateral y de la lista, en píxeles lógicos.
     #[serde(default = "default_nav_width")]
     pub nav_width: f32,
@@ -227,6 +230,7 @@ impl Default for Config {
             conversations: true,
             light_body: false,
             html_view: true,
+            images_from: Vec::new(),
             nav_width: default_nav_width(),
             list_width: default_list_width(),
             nav_hidden: false,

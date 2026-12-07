@@ -302,9 +302,14 @@ struct State {
     html_for: Option<i64>,
     html_text: bool,
     html_imgs: Vec<(String, Arc<Vec<u8>>)>,
-    html_key: Option<(i64, i32, i32, usize)>,
+    html_key: Option<(i64, i32, i32, usize, bool)>,
     html_gen: u64,
     body_width: f32,
+    /// Enlaces del correo pintado y cuánto se ha encogido para caber.
+    html_links: Vec<htmlview::Link>,
+    html_ratio: f32,
+    /// Citas y firmas desplegadas en el correo abierto.
+    html_quotes: bool,
     /// Bandeja de salida: comprobación periódica y envíos en marcha.
     outbox_timer: Option<slint::Timer>,
     in_flight: std::collections::HashSet<i64>,
@@ -430,6 +435,16 @@ impl State {
         }
     }
 
+    /// Guarda y aplica un tamaño de interfaz nuevo.
+    fn set_zoom(&mut self, pct: i32) {
+        self.zoom = pct.clamp(-50, 100);
+        self.cfg.zoom = Some(self.zoom);
+        self.cfg.scale = None;
+        let _ = self.cfg.save();
+        self.ui().set_zoom(self.zoom);
+        self.apply_zoom();
+    }
+
     /// Aplica el tamaño elegido a las ventanas abiertas, al momento.
     fn apply_zoom(&self) {
         zoom_window(self.ui().window(), self.base_scale, self.zoom);
@@ -445,32 +460,35 @@ impl State {
             return;
         }
         let scale = self.ui().window().scale_factor();
-        let key = (id, self.body_width.round() as i32, (scale * 100.0).round() as i32, self.html_imgs.len());
+        let dark = self.dark && !self.cfg.light_body;
+        let key = (id, self.body_width.round() as i32, (scale * 100.0).round() as i32, self.html_imgs.len() * 2 + self.html_quotes as usize, dark);
         if self.html_key == Some(key) {
             return;
         }
         self.html_key = Some(key);
         self.html_gen += 1;
         let view = self.html_view.get_or_insert_with(|| {
-            htmlview::HtmlView::new(
-                |r| {
-                    let _ = slint::invoke_from_event_loop(move || {
-                        with(|s| s.html_done(r));
-                    });
-                },
-                |url| {
-                    let lower = url.to_ascii_lowercase();
-                    if lower.starts_with("mailto:") {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            with(|s| s.remote(&url));
-                        });
-                    } else if lower.starts_with("https://") || lower.starts_with("http://") {
-                        util::open_url(&url);
-                    }
-                },
-            )
+            htmlview::HtmlView::new(|r| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|s| s.html_done(r));
+                });
+            })
         });
-        view.render(id, self.html_gen, src, self.body_width, scale, self.html_imgs.clone());
+        view.render(id, self.html_gen, src, self.body_width, scale, self.html_imgs.clone(), dark, !self.html_quotes);
+    }
+
+    /// El enlace bajo `(x, y)` del correo pintado, en coordenadas de la interfaz.
+    fn html_link(&self, x: f32, y: f32) -> Option<&str> {
+        htmlview::link_at(&self.html_links, x * self.html_ratio, y * self.html_ratio)
+    }
+
+    fn open_html_link(&mut self, url: String) {
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("mailto:") {
+            self.remote(&url);
+        } else if lower.starts_with("https://") || lower.starts_with("http://") {
+            util::open_url(&url);
+        }
     }
 
     fn html_done(&mut self, r: htmlview::Rendered) {
@@ -479,13 +497,54 @@ impl State {
         }
         let buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&r.rgb, r.px_width, r.px_height);
         drop(r.rgb);
+        // Un correo más ancho que el hueco se muestra encogido.
+        let shown = r.width.min(self.body_width.max(1.0));
+        self.html_ratio = r.width / shown;
+        self.html_links = r.links;
         let ui = self.ui();
         ui.set_r_html_img(slint::Image::from_rgb8(buf));
-        ui.set_r_html_w(r.width);
-        ui.set_r_html_h(r.height);
+        ui.set_r_html_dark(self.html_key.is_some_and(|k| k.4));
+        ui.set_r_html_w(shown);
+        ui.set_r_html_h(r.height / self.html_ratio);
         ui.set_r_html_cut(r.truncated);
         ui.set_r_html_pending(false);
         ui.set_r_html_on(true);
+    }
+
+    /// Descarga y muestra las imágenes del mensaje abierto. Con `ask`, si el
+    /// remitente aún no está en la lista de confianza, pregunta si mostrarlas siempre.
+    fn load_images(&mut self, ask: bool) {
+        let Some(id) = self.selected else { return };
+        let Some(full) = store::get_full(&self.db, id) else { return };
+        let Some(html) = full.body_html else { return };
+        let srcs = images::sources(&html);
+        let cids: Vec<String> = srcs.iter().filter_map(|u| u.strip_prefix("cid:").map(String::from)).collect();
+        let remote: Vec<String> = srcs.into_iter().filter(|u| u.starts_with("http")).collect();
+        self.images_for = Some(id);
+        let ui = self.ui();
+        ui.set_r_images(ModelRc::new(VecModel::<slint::Image>::default()));
+        ui.set_r_images_loading(true);
+        let addr = full.row.from_addr.to_lowercase();
+        if ask && !addr.is_empty() && !self.cfg.images_from.contains(&addr) {
+            ui.set_r_ask_images(full.row.from_addr.clone().into());
+        }
+        if !cids.is_empty() {
+            self.send_to(&full.row.account, Cmd::InlineImages { id, cids });
+        }
+        let html_mode = self.html_src.as_ref().map(|x| x.0) == Some(id);
+        if !remote.is_empty() {
+            let _ = std::thread::Builder::new().name("imagenes".into()).spawn(move || {
+                let got: Vec<(String, Vec<u8>)> =
+                    remote.into_iter().take(images::MAX_IMAGES).filter_map(|u| images::download(&u).map(|b| (u, b))).collect();
+                if html_mode {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|s| s.add_html_images(id, got));
+                    });
+                } else {
+                    decode_images(id, got.into_iter().map(|x| x.1).collect());
+                }
+            });
+        }
     }
 
     /// Imágenes descargadas para el correo con diseño: se vuelve a pintar con ellas.
@@ -511,6 +570,7 @@ impl State {
         ui.set_r_html_img(slint::Image::default());
         self.html_src = None;
         self.html_key = None;
+        self.html_links = Vec::new();
         if had {
             slint::Timer::single_shot(Duration::from_millis(200), util::trim_memory);
         }
@@ -528,6 +588,7 @@ impl State {
             _ => system_prefers_dark(),
         };
         self.dark = dark;
+        self.request_html();
         let ui = self.ui();
         ui.set_light_body(self.cfg.light_body);
         ui.set_theme_mode(self.cfg.theme.clone().into());
@@ -1183,7 +1244,11 @@ impl State {
                     self.html_for = Some(id);
                     self.html_text = !self.cfg.html_view;
                     self.html_imgs.clear();
+                    self.html_quotes = false;
+                    ui.set_r_quotes_open(false);
+                    ui.set_r_ask_images(SharedString::new());
                 }
+                ui.set_r_has_quotes(full.body_html.as_deref().is_some_and(htmlview::has_quotes));
                 ui.set_r_html_available(full.body_html.is_some());
                 match &full.body_html {
                     Some(html) if !is_translated && !self.html_text => {
@@ -1247,6 +1312,10 @@ impl State {
         // Con diseño, las imágenes ya cargadas van dentro del correo.
         let count = if self.html_src.is_some() && !self.html_imgs.is_empty() { 0 } else { count };
         ui.set_r_image_count(count as i32);
+        // Remitentes de confianza: sus imágenes se cargan solas.
+        if count > 0 && self.images_for != Some(id) && self.cfg.images_from.contains(&full.row.from_addr.to_lowercase()) {
+            self.load_images(false);
+        }
         // Abrir marca como leído el mensaje y, con conversaciones, el resto del hilo en esta carpeta.
         let siblings = if self.cfg.conversations { store::thread_in_folder(&self.db, id) } else { vec![id] };
         let mut changed = false;
@@ -1412,6 +1481,15 @@ impl State {
         let _ = ui.show();
         if self.zoom != 0 {
             zoom_window(ui.window(), self.base_scale, self.zoom);
+            // La primera vez la ventana se crea después y pone la escala del
+            // sistema: se vuelve a aplicar en cuanto exista.
+            slint::Timer::single_shot(Duration::from_millis(0), || {
+                with(|s| {
+                    if let Some(cw) = &s.cw {
+                        zoom_window(cw.window(), s.base_scale, s.zoom);
+                    }
+                });
+            });
         }
         if first {
             ui.window().set_size(slint::LogicalSize::new(680.0, 720.0));
@@ -1435,6 +1513,12 @@ impl State {
         let groups: Vec<SharedString> = self.cfg.recipient_lists.iter().map(list_label).collect();
         cw.set_groups(ModelRc::new(VecModel::from(groups)));
         cw.set_ai_available(self.cfg.ai_enabled());
+        cw.on_zoom_step(|step| {
+            with(|s| {
+                let pct = if step == 0 { 0 } else { s.zoom + step };
+                s.set_zoom(pct);
+            });
+        });
         cw.on_send(|| {
             with(|s| {
                 if !s.ask_list(-1) {
@@ -2462,6 +2546,9 @@ fn main() -> Result<(), slint::PlatformError> {
         html_key: None,
         html_gen: 0,
         body_width: 0.0,
+        html_links: Vec::new(),
+        html_ratio: 1.0,
+        html_quotes: false,
         in_flight: std::collections::HashSet::new(),
         synced: HashMap::new(),
         send_timer: None,
@@ -2696,34 +2783,26 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     ui.on_load_images(|| {
+        with(|s| s.load_images(true));
+    });
+    ui.on_images_always(|yes| {
         with(|s| {
+            s.ui().set_r_ask_images(SharedString::new());
             let Some(id) = s.selected else { return };
             let Some(full) = store::get_full(&s.db, id) else { return };
-            let Some(html) = full.body_html else { return };
-            let srcs = images::sources(&html);
-            let cids: Vec<String> = srcs.iter().filter_map(|u| u.strip_prefix("cid:").map(String::from)).collect();
-            let remote: Vec<String> = srcs.into_iter().filter(|u| u.starts_with("http")).collect();
-            s.images_for = Some(id);
-            let ui = s.ui();
-            ui.set_r_images(ModelRc::new(VecModel::<slint::Image>::default()));
-            ui.set_r_images_loading(true);
-            if !cids.is_empty() {
-                s.send_to(&full.row.account, Cmd::InlineImages { id, cids });
+            let addr = full.row.from_addr.to_lowercase();
+            if yes && !addr.is_empty() && !s.cfg.images_from.contains(&addr) {
+                s.cfg.images_from.push(addr);
+                let _ = s.cfg.save();
             }
-            let html_mode = s.html_src.as_ref().map(|x| x.0) == Some(id);
-            if !remote.is_empty() {
-                let _ = std::thread::Builder::new().name("imagenes".into()).spawn(move || {
-                    let got: Vec<(String, Vec<u8>)> =
-                        remote.into_iter().take(images::MAX_IMAGES).filter_map(|u| images::download(&u).map(|b| (u, b))).collect();
-                    if html_mode {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            with(|s| s.add_html_images(id, got));
-                        });
-                    } else {
-                        decode_images(id, got.into_iter().map(|x| x.1).collect());
-                    }
-                });
-            }
+        });
+    });
+    ui.on_toggle_quotes(|| {
+        with(|s| {
+            s.html_quotes = !s.html_quotes;
+            s.ui().set_r_quotes_open(s.html_quotes);
+            s.html_key = None;
+            s.request_html();
         });
     });
     ui.on_cal_reply(|status| {
@@ -2971,14 +3050,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     ui.on_set_zoom(|pct| {
-        with(|s| {
-            s.zoom = pct.clamp(-50, 100);
-            s.cfg.zoom = Some(s.zoom);
-            s.cfg.scale = None;
-            let _ = s.cfg.save();
-            s.ui().set_zoom(s.zoom);
-            s.apply_zoom();
-        });
+        with(|s| s.set_zoom(pct));
     });
     ui.on_columns_changed(|| {
         with(|s| {
@@ -3031,11 +3103,12 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.on_html_click(|x, y| {
         with(|s| {
-            if let (Some(v), Some((id, _))) = (&s.html_view, &s.html_src) {
-                v.click(*id, x, y);
+            if let Some(url) = s.html_link(x, y).map(String::from) {
+                s.open_html_link(url);
             }
         });
     });
+    ui.on_html_link_at(|x, y| with(|s| s.html_link(x, y).is_some()).unwrap_or(false));
     ui.on_toggle_html(|| {
         with(|s| {
             let Some(id) = s.selected else { return };
@@ -3164,19 +3237,22 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     ui.show()?;
     // Tamaño de la interfaz sobre la escala del sistema. La antigua escala
-    // fija se pasa a este ajuste relativo.
-    with(|s| {
-        let ui = s.ui();
-        s.base_scale = ui.window().scale_factor();
-        s.zoom = s
-            .cfg
-            .zoom
-            .unwrap_or_else(|| s.cfg.scale.map(|sc| ((sc / s.base_scale - 1.0) * 100.0 / 5.0).round() as i32 * 5).unwrap_or(0))
-            .clamp(-50, 100);
-        ui.set_zoom(s.zoom);
-        if s.zoom != 0 {
-            s.apply_zoom();
-        }
+    // fija se pasa a este ajuste relativo. Va en cuanto arranca el bucle de
+    // eventos: la ventana se crea ahí y pone antes la escala del sistema.
+    slint::Timer::single_shot(Duration::from_millis(0), || {
+        with(|s| {
+            let ui = s.ui();
+            s.base_scale = ui.window().scale_factor();
+            s.zoom = s
+                .cfg
+                .zoom
+                .unwrap_or_else(|| s.cfg.scale.map(|sc| ((sc / s.base_scale - 1.0) * 100.0 / 5.0).round() as i32 * 5).unwrap_or(0))
+                .clamp(-50, 100);
+            ui.set_zoom(s.zoom);
+            if s.zoom != 0 {
+                s.apply_zoom();
+            }
+        });
     });
     // Si el sistema cambia de escala (otra pantalla, otros ajustes), se vuelve
     // a aplicar el tamaño del usuario encima.

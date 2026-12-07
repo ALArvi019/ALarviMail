@@ -39,3 +39,11 @@ codegen-units = 1
 # Si falla un hilo secundario (descargas, avisos) muere solo ese hilo, no la app.
 panic = "unwind"
 strip = true
+
+# La copia de vendor no es parte del proyecto, solo se usa como dependencia.
+[workspace]
+exclude = ["vendor"]
+
+# litehtml con las imágenes escaladas a su caja (ver vendor/litehtml/LEEME.md).
+[patch.crates-io]
+litehtml = { path = "vendor/litehtml" }

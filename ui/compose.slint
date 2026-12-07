@@ -235,6 +235,8 @@ export component ComposeWindow inherits Window {
     callback recipients-edited(string, string);
     callback pick-suggestion(string);
     callback pick-group(int);
+    // Ctrl + y Ctrl − (paso en %), o Ctrl 0 (paso 0: como el sistema).
+    callback zoom-step(int);
     callback ai-write();
     callback ai-review();
     callback ai-undo();
@@ -252,6 +254,24 @@ export component ComposeWindow inherits Window {
         }
     }
 
+    FocusScope {
+        capture-key-pressed(event) => {
+            if (event.modifiers.control && !event.modifiers.alt) {
+                if (event.text == "+" || event.text == "=") {
+                    root.zoom-step(10);
+                    return accept;
+                }
+                if (event.text == "-") {
+                    root.zoom-step(-10);
+                    return accept;
+                }
+                if (event.text == "0") {
+                    root.zoom-step(0);
+                    return accept;
+                }
+            }
+            return reject;
+        }
     VerticalLayout {
         VerticalLayout {
             vertical-stretch: 0;
@@ -697,6 +717,7 @@ export component ComposeWindow inherits Window {
                 }
             }
         }
+    }
     }
     if root.drop-hover: Rectangle {
         background: Theme.accent.with-alpha(0.12);
