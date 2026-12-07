@@ -473,7 +473,9 @@ impl State {
         }
         let scale = self.ui().window().scale_factor();
         let dark = self.dark && !self.cfg.light_body;
-        let key = (id, self.body_width.round() as i32, (scale * 100.0).round() as i32, self.html_imgs.len() * 2 + self.html_quotes as usize, dark);
+        // Ancho entero en píxeles de pantalla, para pintar uno a uno.
+        let width = ((self.body_width * scale).floor() / scale).floor();
+        let key = (id, width as i32, (scale * 100.0).round() as i32, self.html_imgs.len() * 2 + self.html_quotes as usize, dark);
         if self.html_key == Some(key) {
             return;
         }
@@ -493,7 +495,7 @@ impl State {
                 },
             )
         });
-        view.render(id, self.html_gen, src, self.body_width, scale, self.html_imgs.clone(), dark, !self.html_quotes);
+        view.render(id, self.html_gen, src, width, scale, self.html_imgs.clone(), dark, !self.html_quotes);
     }
 
     /// El enlace bajo `(x, y)` del correo pintado, en coordenadas de la interfaz.
@@ -534,15 +536,22 @@ impl State {
         }
         let buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&r.rgb, r.px_width, r.px_height);
         drop(r.rgb);
-        // Un correo más ancho que el hueco se muestra encogido.
-        let shown = r.width.min(self.body_width.max(1.0));
+        // El tamaño en la interfaz sale de los píxeles reales, para que la
+        // imagen vaya uno a uno con la pantalla: si no, se reescala y las
+        // letras se ven con dientes de sierra. Un correo más ancho que el
+        // hueco sí se encoge.
+        let natural_w = r.px_width as f32 / r.scale.max(0.1);
+        let natural_h = r.px_height as f32 / r.scale.max(0.1);
+        // Se tolera un píxel de más por el redondeo: mejor recortarlo que reescalar.
+        let shown = if natural_w <= self.body_width + 1.5 { natural_w } else { self.body_width.max(1.0) };
+        let k = shown / natural_w;
         self.html_ratio = r.width / shown;
         self.html_links = r.links;
         let ui = self.ui();
         ui.set_r_html_img(slint::Image::from_rgb8(buf));
         ui.set_r_html_dark(self.html_key.is_some_and(|k| k.4));
         ui.set_r_html_w(shown);
-        ui.set_r_html_h(r.height / self.html_ratio);
+        ui.set_r_html_h(natural_h * k);
         ui.set_r_html_cut(r.truncated);
         ui.set_r_html_pending(false);
         ui.set_r_html_on(true);

@@ -36,10 +36,12 @@ pub struct Rendered {
     /// Tamaño lógico al que se ha maquetado. Si el correo pide más ancho del
     /// que hay, es mayor que el pedido y la interfaz lo muestra encogido.
     pub width: f32,
-    pub height: f32,
     /// Píxeles reales, RGB sobre fondo blanco.
     pub px_width: u32,
     pub px_height: u32,
+    /// Escala de pantalla con la que se ha pintado: los píxeles reales
+    /// divididos por ella dan el tamaño exacto en la interfaz, sin reescalar.
+    pub scale: f32,
     pub rgb: Vec<u8>,
     /// El correo era más alto que lo pintado.
     pub truncated: bool,
@@ -133,6 +135,24 @@ struct Prepared {
     urls: Vec<String>,
 }
 
+/// Tiempo sin trabajo tras el que se suelta la memoria del hilo.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Pintar correos no corre prisa: el hilo cede la CPU al resto de programas.
+fn lower_priority() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        }
+        // SAFETY: con PRIO_PROCESS (0) y who 0, Linux cambia solo la
+        // prioridad del hilo que llama.
+        unsafe {
+            setpriority(0, 0, 10);
+        }
+    }
+}
+
 /// Lo último pintado: con qué variante y a qué ancho, para la selección.
 struct Painted {
     id: i64,
@@ -146,7 +166,23 @@ fn run(rx: Receiver<Msg>, done: impl Fn(Rendered), selected: impl Fn(Selected)) 
     let mut had_images = false;
     let mut prepared: Option<Prepared> = None;
     let mut painted: Option<Painted> = None;
-    while let Ok(first) = rx.recv() {
+    lower_priority();
+    loop {
+        // Sin trabajo durante un minuto se sueltan las fuentes y el lienzo, y
+        // la memoria vuelve al sistema. El siguiente correo los carga de nuevo.
+        let first = match rx.recv_timeout(IDLE) {
+            Ok(m) => m,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if container.take().is_some() {
+                    prepared = None;
+                    painted = None;
+                    had_images = false;
+                    crate::util::trim_memory();
+                }
+                continue;
+            }
+            Err(_) => break,
+        };
         // Al redimensionar o arrastrar llegan muchas peticiones seguidas:
         // vale la última de cada tipo.
         let mut render = None;
@@ -549,9 +585,9 @@ fn paint(c: &mut PixbufContainer, req: &Req, p: &Prepared) -> Option<Rendered> {
         id: req.id,
         gen: req.gen,
         width,
-        height,
         px_width: pw,
         px_height: ph,
+        scale: req.scale,
         rgb,
         truncated: full > MAX_HEIGHT,
         links,
@@ -624,14 +660,14 @@ mod tests {
         assert_eq!((r.id, r.px_width), (7, 300));
         assert!(!r.truncated);
         // Un píxel del bloque rojo, debajo de los enlaces.
-        let y = r.height as usize - 10;
+        let y = r.px_height as usize - 10;
         let row = y * r.px_width as usize * 3;
         assert_eq!(&r.rgb[row + 30..row + 33], &[255, 0, 0]);
         let first = r.links.iter().find(|l| l.url.ends_with("/x")).unwrap();
         assert!(first.x > 10.0, "el enlace en línea empieza tras el texto: {}", first.x);
         assert_eq!(link_at(&r.links, first.x + 2.0, first.y + 2.0), Some("https://example.com/x"));
         assert_eq!(link_at(&r.links, 250.0, first.y + first.h + 10.0), Some("https://example.com/y"));
-        assert_eq!(link_at(&r.links, 2.0, r.height - 5.0), None);
+        assert_eq!(link_at(&r.links, 2.0, r.px_height as f32 - 5.0), None);
         // Seleccionar de la primera palabra al final de la línea del enlace.
         v.select(7, 1.0, first.y + 2.0, first.x + first.w - 1.0, first.y + 2.0);
         let s = srx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();

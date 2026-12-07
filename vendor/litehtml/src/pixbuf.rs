@@ -845,11 +845,29 @@ impl DocumentContainer for PixbufContainer {
         } else {
             (img.width() as f32, img.height() as f32)
         };
+        // Una imagen mucho mayor que su caja (un avatar de 128 px en 24) se
+        // reduce antes a la mitad las veces necesarias: el filtro bilineal de
+        // un solo paso deja escalones.
+        let target_w = (bw * s).max(1.0);
+        let target_h = (bh * s).max(1.0);
+        let mut reduced: Option<tiny_skia::Pixmap> = None;
+        loop {
+            let cur = reduced.as_ref().unwrap_or(img);
+            if (cur.width() as f32) < target_w * 2.0 || (cur.height() as f32) < target_h * 2.0 {
+                break;
+            }
+            let (hw, hh) = ((cur.width() / 2).max(1), (cur.height() / 2).max(1));
+            let Some(mut half) = tiny_skia::Pixmap::new(hw, hh) else { break };
+            let paint = tiny_skia::PixmapPaint { opacity: 1.0, blend_mode: tiny_skia::BlendMode::Source, quality: tiny_skia::FilterQuality::Bilinear };
+            half.draw_pixmap(0, 0, cur.as_ref(), &paint, Transform::from_scale(hw as f32 / cur.width() as f32, hh as f32 / cur.height() as f32), None);
+            reduced = Some(half);
+        }
+        let img = reduced.as_ref().unwrap_or(img);
         let transform = Transform::from_row(
-            bw * s / img.width() as f32,
+            target_w / img.width() as f32,
             0.0,
             0.0,
-            bh * s / img.height() as f32,
+            target_h / img.height() as f32,
             origin.x * s,
             origin.y * s,
         );
@@ -857,7 +875,7 @@ impl DocumentContainer for PixbufContainer {
         let img_paint = tiny_skia::PixmapPaint {
             opacity: 1.0,
             blend_mode: tiny_skia::BlendMode::SourceOver,
-            quality: tiny_skia::FilterQuality::Bilinear,
+            quality: tiny_skia::FilterQuality::Bicubic,
         };
 
         if clip.width > 0.0 && clip.height > 0.0 {
