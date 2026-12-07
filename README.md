@@ -203,6 +203,7 @@ Estructura:
 * `src/store.rs`: caché SQLite y búsqueda FTS5.
 * `src/mail.rs`: lectura de mensajes y construcción de los salientes.
 * `src/rich.rs`: HTML y texto plano a texto con estilos para mostrarlos.
+* `src/plugins.rs`: complementos externos que añaden botones al mensaje abierto (ver `docs/COMPLEMENTOS.md`).
 * `src/htmlview.rs`: hilo que pinta los correos HTML con su diseño y resuelve los clics en enlaces.
 * `src/oauth.rs`: OAuth2 de Google con PKCE y redirección local.
 * `ui/`: interfaz en Slint. `compose.slint` es la ventana de redactar.

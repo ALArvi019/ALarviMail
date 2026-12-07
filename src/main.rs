@@ -2,6 +2,7 @@
 
 mod badge;
 mod config;
+mod plugins;
 mod htmlview;
 mod ics;
 mod i18n;
@@ -310,6 +311,11 @@ struct State {
     html_ratio: f32,
     /// Citas y firmas desplegadas en el correo abierto.
     html_quotes: bool,
+    /// Complementos instalados, sus botones para el mensaje abierto y de qué mensaje son.
+    plugins: Arc<Vec<plugins::Plugin>>,
+    plugin_buttons: Vec<plugins::Button>,
+    plugin_for: Option<i64>,
+    toast_timer: Option<slint::Timer>,
     /// Mensaje al que ya se ha bajado en el lector, y si se ha vuelto a
     /// bajar con su correo con diseño ya pintado.
     scrolled_to: Option<i64>,
@@ -561,6 +567,66 @@ impl State {
                 }
             });
         }
+    }
+
+    /// Aviso breve al pie de la ventana, que se quita solo.
+    fn toast(&mut self, text: &str) {
+        self.ui().set_toast(text.into());
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::SingleShot, Duration::from_secs(4), || {
+            with(|s| {
+                s.ui().set_toast(SharedString::new());
+                s.toast_timer = None;
+            });
+        });
+        self.toast_timer = Some(timer);
+    }
+
+    /// Lo que se cuenta a los complementos de un mensaje.
+    fn plugin_info(&self, full: &store::Full) -> plugins::MessageInfo {
+        plugins::MessageInfo {
+            id: full.row.id,
+            account: full.row.account.clone(),
+            folder: full.row.folder.clone(),
+            from: full.row.from_addr.clone(),
+            from_name: full.row.from_name.clone(),
+            to: full.to_addrs.clone(),
+            cc: full.cc_addrs.clone(),
+            subject: full.row.subject.clone(),
+            date: full.row.date,
+            message_id: full.message_id.clone(),
+            links: full.body_html.as_deref().map(|h| util::extract_links(h, 200)).unwrap_or_default(),
+            text: full.body_text.as_deref().unwrap_or("").chars().take(20_000).collect(),
+        }
+    }
+
+    /// Pregunta a los complementos qué botones enseñar para el mensaje abierto.
+    fn ask_plugins(&mut self, full: &store::Full) {
+        let id = full.row.id;
+        if self.plugins.is_empty() || self.plugin_for == Some(id) {
+            return;
+        }
+        self.plugin_for = Some(id);
+        self.plugin_buttons.clear();
+        self.ui().set_r_plugin_actions(ModelRc::default());
+        let info = self.plugin_info(full);
+        let list = self.plugins.clone();
+        let _ = std::thread::Builder::new().name("complementos".into()).spawn(move || {
+            let buttons = plugins::buttons(&list, &info);
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|s| {
+                    if s.selected != Some(id) {
+                        return;
+                    }
+                    let items: Vec<PluginAction> = buttons
+                        .iter()
+                        .map(|b| PluginAction { label: b.action.label.clone().into(), tone: b.action.tone.clone().unwrap_or_default().into() })
+                        .collect();
+                    s.ui().set_r_plugin_actions(ModelRc::new(VecModel::from(items)));
+                    s.plugin_buttons = buttons;
+                });
+            });
+        });
     }
 
     /// Imágenes descargadas para el correo con diseño: se vuelve a pintar con ellas.
@@ -1054,6 +1120,29 @@ impl State {
         out
     }
 
+    /// Menú del botón derecho en la lista: sobre las filas seleccionadas si la
+    /// pulsada es una de ellas, y si no solo sobre esa.
+    fn row_menu(&mut self, id: i64, action: &str) {
+        let only_this = !self.checked.contains(&id);
+        let saved = std::mem::take(&mut self.checked);
+        self.checked = if only_this { vec![id] } else { saved.clone() };
+        if action == "star" {
+            let on = !self.checked.iter().all(|i| store::get_full(&self.db, *i).is_some_and(|f| f.row.flagged));
+            for i in self.checked.clone() {
+                if store::get_full(&self.db, i).is_some_and(|f| f.row.flagged != on) {
+                    self.toggle_star(i);
+                }
+            }
+        } else {
+            self.bulk(action);
+        }
+        // Con una sola fila, la selección de antes se conserva.
+        if only_this {
+            self.checked = saved;
+            self.sync_checked();
+        }
+    }
+
     fn bulk(&mut self, action: &str) {
         match action {
             "clear" => {
@@ -1226,6 +1315,11 @@ impl State {
             vec![]
         };
         ui.set_r_thread(ModelRc::new(VecModel::from(thread)));
+        if let Some(full) = store::get_full(&self.db, id) {
+            if full.body_text.is_some() {
+                self.ask_plugins(&full);
+            }
+        }
         if self.scrolled_to != Some(id) {
             self.scrolled_to = Some(id);
             self.html_painted = None;
@@ -1261,6 +1355,7 @@ impl State {
                     (None, None) => rich::from_plain(text, MAX_BODY_CHARS),
                 };
                 ui.set_r_body(styled(&md, translated.unwrap_or(text)));
+                ui.set_r_plain(translated.unwrap_or(text).into());
                 let is_translated = translated.is_some();
                 if self.html_for != Some(id) {
                     self.html_for = Some(id);
@@ -1308,6 +1403,7 @@ impl State {
                 ui.set_r_attachments(ModelRc::new(VecModel::from(atts)));
             }
             None => {
+                ui.set_r_plain(SharedString::new());
                 self.html_off();
                 ui.set_r_html_available(false);
                 ui.set_r_body(slint::StyledText::from_plain_text(&full.row.snippet));
@@ -2572,6 +2668,10 @@ fn main() -> Result<(), slint::PlatformError> {
         html_ratio: 1.0,
         html_quotes: false,
         scrolled_to: None,
+        plugins: Arc::new(plugins::load()),
+        plugin_buttons: Vec::new(),
+        plugin_for: None,
+        toast_timer: None,
         html_painted: None,
         in_flight: std::collections::HashSet::new(),
         synced: HashMap::new(),
@@ -2961,6 +3061,31 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
         let w = ui.as_weak();
+        // Doble clic en la barra de arriba: maximizar o volver. Si no, arrastrar.
+        let last_press: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>> = Default::default();
+        ui.on_title_press(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let now = std::time::Instant::now();
+            if last_press.get().is_some_and(|t| now.duration_since(t) < Duration::from_millis(400)) {
+                last_press.set(None);
+                let max = !ui.window().is_maximized();
+                ui.window().set_maximized(max);
+                ui.set_is_maximized(max);
+                return;
+            }
+            last_press.set(Some(now));
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window().with_winit_window(|w| {
+                let _ = w.drag_window();
+            });
+        });
+        ui.on_row_menu(|id, action| {
+            with(|s| s.row_menu(id as i64, &action));
+        });
+        ui.on_copied(|| {
+            with(|s| s.toast(t("Texto copiado")));
+        });
+        let w = ui.as_weak();
         ui.on_win_resized(move || {
             if let Some(ui) = w.upgrade() {
                 ui.set_is_maximized(ui.window().is_maximized());
@@ -3123,6 +3248,28 @@ fn main() -> Result<(), slint::PlatformError> {
         with(|s| {
             s.body_width = w;
             s.request_html();
+        });
+    });
+    ui.on_plugin_action(|i| {
+        with(|s| {
+            let (Some(id), Some(b)) = (s.selected, s.plugin_buttons.get(i as usize).cloned()) else { return };
+            let Some(full) = store::get_full(&s.db, id) else { return };
+            let info = s.plugin_info(&full);
+            let Some(p) = s.plugins.get(b.plugin).cloned() else { return };
+            s.toast(&format!("{}…", b.action.label));
+            let _ = std::thread::Builder::new().name("complemento".into()).spawn(move || {
+                let out = plugins::action(&p, &b.action.id, &info);
+                if let Some(url) = out.open_url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+                    util::open_url(url);
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|s| match out.message {
+                        Some(m) if !out.ok => s.ui().set_error(m.into()),
+                        Some(m) => s.toast(&m),
+                        None => s.ui().set_toast(SharedString::new()),
+                    });
+                });
+            });
         });
     });
     ui.on_html_click(|x, y| {

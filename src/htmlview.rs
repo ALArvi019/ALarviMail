@@ -223,9 +223,14 @@ fn darken_pixel(px: &mut [u8]) {
         px.copy_from_slice(&[v, v, v]);
         return;
     }
-    // Los colores vivos (enlaces, botones, avisos) se aclaran más para que
-    // se lean sobre el fondo oscuro: un azul de enlace pasa a azul claro.
-    let l2 = if d > 0.25 { l2.max(0.74) } else { l2 };
+    // Colores vivos: los oscuros (enlaces, texto de color) se aclaran para
+    // leerse sobre el fondo oscuro, y los claros (botones amarillos, avisos)
+    // se oscurecen, porque el texto que llevan encima pasa a claro.
+    let l2 = match (d > 0.25, l < 0.5) {
+        (true, true) => l2.max(0.74),
+        (true, false) => l2.min(0.28),
+        _ => l2,
+    };
     // Misma saturación con la luminosidad nueva.
     let sat = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-3);
     let c2 = (1.0 - (2.0 * l2 - 1.0).abs()) * sat.min(1.0);
@@ -340,6 +345,10 @@ mod tests {
         let mut blue = [11, 87, 208];
         darken_pixel(&mut blue);
         assert!(blue[2] > blue[0] && blue[2] > blue[1] && blue[2] > 240 && blue[0] > 120, "{blue:?}");
+        // Un botón amarillo se oscurece para que su texto, ya claro, se lea.
+        let mut yellow = [245, 197, 24];
+        darken_pixel(&mut yellow);
+        assert!(yellow[0] < 150 && yellow[0] > yellow[2], "{yellow:?}");
         let (h, n) = mark_images("<IMG src=a><imgx><img/><p>");
         assert_eq!(n, 2);
         assert!(h.starts_with("<IMG id=\"alarvi-im0\" src=a>"));

@@ -23,6 +23,12 @@ export struct MsgRow {
     count: int,
 }
 
+// Botón de un complemento para el mensaje abierto.
+export struct PluginAction {
+    label: string,
+    tone: string,
+}
+
 export struct ThreadItem {
     id: int,
     initial: string,
@@ -156,6 +162,8 @@ component MessageRow inherits Rectangle {
     // Clic con Mayús o Ctrl para seleccionar varios.
     callback clicked(bool, bool);
     callback star;
+    // Botón derecho: acción del menú sobre esta fila (o las seleccionadas).
+    callback menu(string);
     height: compact ? 52px : 76px;
     accessible-role: list-item;
     accessible-label: (m.unread ? @tr("Sin leer. ") : "") + m.from + ". " + m.subject + ". " + m.date;
@@ -164,11 +172,46 @@ component MessageRow inherits Rectangle {
         root.clicked(false, false);
     }
     background: m.checked ? Theme.nav-selected : selected ? Theme.row-selected : (ta.has-hover ? (m.unread ? Theme.row-unread.mix(Theme.hover, 0.85) : Theme.hover) : (m.unread ? Theme.row-unread : Theme.row-read));
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
-                root.clicked(e.modifiers.shift, e.modifiers.control);
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: @tr("Marcar como leído");
+                activated => {
+                    root.menu("read");
+                }
+            }
+            MenuItem {
+                title: @tr("Marcar como no leído");
+                activated => {
+                    root.menu("unread");
+                }
+            }
+            MenuItem {
+                title: root.m.starred ? @tr("Quitar destacado") : @tr("Destacar");
+                activated => {
+                    root.menu("star");
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Archivar");
+                activated => {
+                    root.menu("archive");
+                }
+            }
+            MenuItem {
+                title: @tr("Eliminar");
+                activated => {
+                    root.menu("trash");
+                }
+            }
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                    root.clicked(e.modifiers.shift, e.modifiers.control);
+                }
             }
         }
     }
@@ -388,6 +431,11 @@ export component AppWindow inherits Window {
     in property <bool> is-maximized;
     callback win-minimize();
     callback win-toggle-maximize();
+    callback title-press();
+    callback row-menu(int, string);
+    // Texto del mensaje abierto, para copiarlo entero.
+    in property <string> r-plain;
+    callback copied();
     callback win-close();
     callback win-resized();
     changed width => {
@@ -454,6 +502,11 @@ export component AppWindow inherits Window {
     in property <bool> r-has-html;
     // Correo HTML pintado con su diseño: imagen, tamaño lógico y si se cortó.
     in property <bool> r-html-available;
+    // Botones de los complementos para el mensaje abierto.
+    in property <[PluginAction]> r-plugin-actions;
+    callback plugin-action(int);
+    // Aviso breve al pie de la ventana.
+    in property <string> toast;
     // Cambia cada vez que el lector debe bajar hasta el mensaje abierto.
     in property <int> r-scroll-seq;
     in property <bool> r-html-on;
@@ -707,11 +760,18 @@ export component AppWindow inherits Window {
 
         // Zona para arrastrar la ventana. Queda por debajo del contenido, así que
         // solo actúa donde no hay botones ni campos.
-        WindowMoveArea {
+        // Arrastrar mueve la ventana y el doble clic la maximiza o la
+        // devuelve a su tamaño. Lo decide la app al pulsar.
+        TouchArea {
             x: 0;
             y: 0;
             width: root.width;
             height: 64px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    root.title-press();
+                }
+            }
         }
 
         HorizontalLayout {
@@ -1265,6 +1325,9 @@ export component AppWindow inherits Window {
                                         star => {
                                             root.toggle-star(m.id);
                                         }
+                                        menu(action) => {
+                                            root.row-menu(m.id, action);
+                                        }
                                     }
                                     if i == root.messages.length - 1: Rectangle {
                                         height: 52px;
@@ -1408,6 +1471,16 @@ export component AppWindow inherits Window {
                                         root.translate();
                                     }
                                 }
+                                if root.r-plain != "": IconButton {
+                                    y: 6px;
+                                    icon: Icons.copy;
+                                    tooltip: @tr("Copiar el texto del correo");
+                                    clicked => {
+                                        clip.select-all();
+                                        clip.copy();
+                                        root.copied();
+                                    }
+                                }
                                 if root.r-html-available: IconButton {
                                     y: 6px;
                                     icon: Icons.image;
@@ -1456,11 +1529,15 @@ export component AppWindow inherits Window {
                                     padding: 24px;
                                     padding-top: 18px;
                                     spacing: 16px;
-                                    Text {
+                                    // Se puede seleccionar y copiar.
+                                    TextInput {
                                         text: root.r-subject == "" ? @tr("(sin asunto)") : root.r-subject;
+                                        read-only: true;
+                                        single-line: false;
                                         font-size: 22px;
                                         color: Theme.text;
                                         wrap: word-wrap;
+                                        selection-background-color: Theme.accent.with-alpha(0.35);
                                     }
                                     // Conversación: los demás mensajes, plegados; el abierto va resaltado.
                                     if root.r-thread.length > 1: VerticalLayout {
@@ -1533,13 +1610,15 @@ export component AppWindow inherits Window {
                                                     font-weight: 700;
                                                     overflow: elide;
                                                 }
-                                                Text {
+                                                TextInput {
                                                     text: "<" + root.r-from-addr + ">";
+                                                    read-only: true;
+                                                    single-line: true;
                                                     color: Theme.text-2;
                                                     font-size: 12px;
-                                                    overflow: elide;
                                                     vertical-alignment: center;
                                                     horizontal-stretch: 1;
+                                                    selection-background-color: Theme.accent.with-alpha(0.35);
                                                 }
                                                 Text {
                                                     text: root.r-date;
@@ -1553,6 +1632,17 @@ export component AppWindow inherits Window {
                                                 color: Theme.text-2;
                                                 font-size: 12px;
                                                 wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                    if root.r-plugin-actions.length > 0: HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for a[i] in root.r-plugin-actions: Pill {
+                                            text: a.label;
+                                            primary: a.tone == "info" || a.tone == "ok";
+                                            clicked => {
+                                                root.plugin-action(i);
                                             }
                                         }
                                     }
@@ -2705,6 +2795,28 @@ export component AppWindow inherits Window {
                     root.account-save();
                 }
             }
+        }
+    }
+    // Para copiar el texto del mensaje entero al portapapeles.
+    clip := TextInput {
+        visible: false;
+        width: 0;
+        height: 0;
+        text: root.r-plain;
+    }
+    if root.toast != "": Rectangle {
+        y: root.height - 64px;
+        x: (root.width - self.width) / 2;
+        width: min(toast-text.preferred-width + 32px, root.width - 40px);
+        height: 40px;
+        border-radius: 20px;
+        background: Theme.dark ? #e3e3e3 : #303134;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: Theme.shadow;
+        toast-text := Text {
+            text: root.toast;
+            color: Theme.dark ? #1f1f1f : #ffffff;
+            overflow: elide;
         }
     }
     // Avisos flotantes, encima de todo.

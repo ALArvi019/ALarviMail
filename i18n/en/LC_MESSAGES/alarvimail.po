@@ -618,3 +618,9 @@ msgstr "Yes, always"
 
 msgid "Solo esta vez"
 msgstr "Just this time"
+
+msgid "Copiar el texto del correo"
+msgstr "Copy the email text"
+
+msgid "Quitar destacado"
+msgstr "Remove star"

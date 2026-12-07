@@ -79,6 +79,7 @@ pub fn t(es: &'static str) -> &'static str {
         "Las mismas personas, cambiadas entre Para y Cc." => "The same people, moved between To and Cc.",
         // Lectura
         "Abrir en Gmail" => "Open in Gmail",
+        "Texto copiado" => "Text copied",
         "Ver en el navegador" => "Open in the browser",
         "No se pudo traducir: {}" => "Could not translate: {}",
         "La traducción ha llegado vacía" => "The translation came back empty",

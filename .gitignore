@@ -5,3 +5,6 @@ secrets.toml
 *.eml
 .env
 dist/
+
+# Configuración local de los complementos de ejemplo
+examples/plugins/*/config.json

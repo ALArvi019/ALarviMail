@@ -16,10 +16,9 @@ pub fn open_url(url: &str) {
 
 /// Ejecuta `cmd` con `sh -c`, le pasa `input` por la entrada estándar y
 /// devuelve su salida. Se usa para filtros externos como la traducción.
-pub fn run_filter(cmd: &str, input: &str) -> Result<String, String> {
-    use std::io::Write;
-    // Lanzada desde el menú, la app hereda un PATH corto: se añaden las
-    // carpetas de programas del usuario.
+/// El PATH con las carpetas de programas del usuario: lanzada desde el menú,
+/// la app hereda uno corto.
+pub fn path_with_local_bin() -> String {
     let mut path = std::env::var("PATH").unwrap_or_default();
     if let Some(home) = dirs::home_dir() {
         for d in [".local/bin", "bin", ".cargo/bin"] {
@@ -29,6 +28,12 @@ pub fn run_filter(cmd: &str, input: &str) -> Result<String, String> {
             }
         }
     }
+    path
+}
+
+pub fn run_filter(cmd: &str, input: &str) -> Result<String, String> {
+    use std::io::Write;
+    let path = path_with_local_bin();
     let mut child = Command::new("sh")
         .env("PATH", path)
         .arg("-c")
@@ -189,13 +194,14 @@ pub fn short_date(ts: i64) -> String {
     if d.date_naive() == now.date_naive() {
         d.format("%H:%M").to_string()
     } else if d.year() == now.year() {
+        // Días anteriores: el día y la hora.
         if crate::i18n::english() {
-            format!("{} {}", month(d.month0()), d.day())
+            format!("{} {}, {}", month(d.month0()), d.day(), d.format("%H:%M"))
         } else {
-            format!("{} {}", d.day(), month(d.month0()))
+            format!("{} {}, {}", d.day(), month(d.month0()), d.format("%H:%M"))
         }
     } else {
-        d.format("%d/%m/%y").to_string()
+        d.format("%d/%m/%y, %H:%M").to_string()
     }
 }
 

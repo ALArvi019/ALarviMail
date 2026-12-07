@@ -1,0 +1,9 @@
+{
+  "projects": {
+    "ABC": {
+      "cwd": "/home/usuario/proyectos/abc",
+      "group": "Cliente",
+      "project": "Cliente"
+    }
+  }
+}
