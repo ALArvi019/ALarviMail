@@ -223,6 +223,9 @@ fn darken_pixel(px: &mut [u8]) {
         px.copy_from_slice(&[v, v, v]);
         return;
     }
+    // Los colores vivos (enlaces, botones, avisos) se aclaran más para que
+    // se lean sobre el fondo oscuro: un azul de enlace pasa a azul claro.
+    let l2 = if d > 0.25 { l2.max(0.74) } else { l2 };
     // Misma saturación con la luminosidad nueva.
     let sat = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-3);
     let c2 = (1.0 - (2.0 * l2 - 1.0).abs()) * sat.min(1.0);
@@ -336,7 +339,7 @@ mod tests {
         // Un azul de enlace se aclara y sigue siendo azul.
         let mut blue = [11, 87, 208];
         darken_pixel(&mut blue);
-        assert!(blue[2] > blue[0] && blue[2] > blue[1] && blue[2] > 208, "{blue:?}");
+        assert!(blue[2] > blue[0] && blue[2] > blue[1] && blue[2] > 240 && blue[0] > 120, "{blue:?}");
         let (h, n) = mark_images("<IMG src=a><imgx><img/><p>");
         assert_eq!(n, 2);
         assert!(h.starts_with("<IMG id=\"alarvi-im0\" src=a>"));

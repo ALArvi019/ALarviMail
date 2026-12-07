@@ -432,6 +432,9 @@ pub struct Query<'a> {
     pub limit: u32,
     /// Una fila por conversación (no se aplica al buscar).
     pub threads: bool,
+    /// Mensaje que sigue en la lista de no leídos aunque ya se haya leído:
+    /// el abierto, hasta que se elija otro.
+    pub keep: Option<i64>,
 }
 
 /// Convierte lo escrito en el buscador en una consulta FTS5 por prefijos.
@@ -660,7 +663,13 @@ fn where_clause(q: &Query, extra_ids: &[i64]) -> (Vec<String>, Vec<rusqlite::typ
         }
     }
     if q.unread_only {
-        conds.push("m.seen=0".into());
+        match q.keep {
+            Some(id) => {
+                conds.push("(m.seen=0 OR m.id=?)".into());
+                args.push(id.into());
+            }
+            None => conds.push("m.seen=0".into()),
+        }
     }
     (conds, args)
 }
@@ -955,7 +964,7 @@ mod tests {
         let accounts = vec!["a".to_string()];
         let view = View::Role("inbox".into());
         let run = |s: &str| {
-            let q = Query { accounts: &accounts, view: &view, unread_only: false, search: s, limit: 50, threads: false };
+            let q = Query { accounts: &accounts, view: &view, unread_only: false, search: s, limit: 50, threads: false, keep: None };
             list(&c, &q, &[]).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>()
         };
         assert_eq!(run("informe"), vec!["Informe mensual"]);
@@ -965,9 +974,9 @@ mod tests {
         assert_eq!(run("in:trash informe"), vec!["Informe viejo"]);
         assert!(run("-informe from:luis").contains(&"Comida".to_string()));
         assert_eq!(run("informe -mensual").len(), 0);
-        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "from:luis", limit: 1, threads: false };
+        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "from:luis", limit: 1, threads: false, keep: None };
         assert_eq!(count(&c, &q, &[]), 1);
-        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 1, threads: false };
+        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 1, threads: false, keep: None };
         assert_eq!(count(&c, &q, &[]), 2);
     }
 
@@ -992,7 +1001,7 @@ mod tests {
         insert_header(&c, "a", "INBOX", &mk(3, "<d@x>", "", "", 25, true)).unwrap();
         let accounts = vec!["a".to_string()];
         let view = View::Role("inbox".into());
-        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 50, threads: true };
+        let q = Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 50, threads: true, keep: None };
         let rows = list(&c, &q, &[]).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].subject.as_str(), rows[0].count, rows[0].seen), ("m2", 2, false));

@@ -745,6 +745,7 @@ impl State {
             search: &self.search,
             limit: self.limit,
             threads: self.cfg.conversations,
+            keep: self.selected,
         };
         // Con filtro o búsqueda se dice cuántos hay en total, no solo los de la página.
         let filtered = self.unread_only || !self.search.trim().is_empty();

@@ -905,7 +905,7 @@ mod integracion {
     fn find(db: &rusqlite::Connection, role: &str, subject: &str) -> Option<store::Row> {
         let accounts = vec!["it".to_string()];
         let view = store::View::Role(role.into());
-        let q = store::Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 200, threads: false };
+        let q = store::Query { accounts: &accounts, view: &view, unread_only: false, search: "", limit: 200, threads: false, keep: None };
         store::list(db, &q, &[]).unwrap().into_iter().find(|r| r.subject == subject)
     }
 
