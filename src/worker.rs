@@ -9,7 +9,8 @@ use imap_proto::NameAttribute;
 use native_tls::TlsStream;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,7 +55,9 @@ pub struct Settings {
     pub google_client_id: String,
 }
 
-pub fn spawn(acc: Account, settings: Settings, rx: Receiver<Cmd>, sink: EventSink) {
+pub fn spawn(acc: Account, settings: Settings, rx: Receiver<Cmd>, tx: Sender<Cmd>, sink: EventSink) {
+    let stop = Arc::new(AtomicBool::new(false));
+    spawn_idle(acc.clone(), settings.google_client_id.clone(), tx, stop.clone());
     let name = format!("cuenta-{}", acc.id);
     let _ = std::thread::Builder::new()
         .name(name)
@@ -79,7 +82,115 @@ pub fn spawn(acc: Account, settings: Settings, rx: Receiver<Cmd>, sink: EventSin
                 first_sync_done: false,
             };
             w.run(rx);
+            stop.store(true, Ordering::Relaxed);
         });
+}
+
+/// Segunda conexión, solo para escuchar la bandeja de entrada con IDLE. Cuando
+/// llega algo pide al hilo de la cuenta que sincronice, así el correo nuevo
+/// aparece al momento y las órdenes del usuario nunca esperan a la escucha.
+/// Si el servidor no sabe IDLE se queda la comprobación periódica.
+fn spawn_idle(acc: Account, client_id: String, tx: Sender<Cmd>, stop: Arc<AtomicBool>) {
+    let _ = std::thread::Builder::new()
+        .name(format!("idle-{}", acc.id))
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            // Espera al primer inicio de sesión del hilo principal.
+            std::thread::sleep(Duration::from_secs(5));
+            let mut backoff = 30;
+            while !stop.load(Ordering::Relaxed) {
+                match idle_loop(&acc, &client_id, &tx, &stop) {
+                    Ok(()) => break,
+                    Err(_) => {
+                        for _ in 0..backoff {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                        backoff = (backoff * 2).min(600);
+                    }
+                }
+            }
+        });
+}
+
+/// Devuelve Ok cuando hay que dejar de escuchar (sin IDLE o hilo cerrado).
+fn idle_loop(acc: &Account, client_id: &str, tx: &Sender<Cmd>, stop: &AtomicBool) -> Result<(), String> {
+    let mut token = crate::oauth::AccessToken::default();
+    let mut s = open_session(acc, client_id, &mut token)?;
+    let caps = s.capabilities().map_err(imap_err)?;
+    if !caps.has_str("IDLE") {
+        let _ = s.logout();
+        return Ok(());
+    }
+    s.select("INBOX").map_err(imap_err)?;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = s.logout();
+            return Ok(());
+        }
+        // Se renueva cada 20 minutos, por debajo de los 29 que pide el RFC.
+        let outcome = s.idle().timeout(Duration::from_secs(20 * 60)).keepalive(false).wait_while(|_| false).map_err(imap_err)?;
+        if let imap::extensions::idle::WaitOutcome::MailboxChanged = outcome {
+            if tx.send(Cmd::SyncFolder("INBOX".into())).is_err() {
+                let _ = s.logout();
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn account_secret(acc: &Account) -> Result<String, String> {
+    match acc.auth {
+        AuthKind::Password => crate::secrets::get(&crate::secrets::password_key(&acc.id))
+            .ok_or_else(|| "Falta la contraseña de la cuenta".to_string()),
+        AuthKind::OauthGoogle => crate::secrets::get(&crate::secrets::refresh_key(&acc.id))
+            .ok_or_else(|| "La cuenta no está autorizada con Google".to_string()),
+    }
+}
+
+fn access_token(acc: &Account, client_id: &str, token: &mut crate::oauth::AccessToken) -> Result<String, String> {
+    let refresh = account_secret(acc)?;
+    let secret = crate::secrets::get(crate::secrets::GOOGLE_SECRET_KEY).unwrap_or_default();
+    if client_id.is_empty() {
+        return Err("Falta el ID de cliente OAuth de Google".into());
+    }
+    token.get(client_id, &secret, &refresh)
+}
+
+/// Abre e inicia sesión en una conexión IMAP nueva.
+fn open_session(acc: &Account, client_id: &str, token: &mut crate::oauth::AccessToken) -> Result<Session, String> {
+    let addr = (acc.imap_host.as_str(), acc.imap_port)
+        .to_socket_addrs()
+        .map_err(|e| format!("No se encuentra {}: {e}", acc.imap_host))?
+        .next()
+        .ok_or("Servidor IMAP sin dirección")?;
+    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(20))
+        .map_err(|e| format!("Sin conexión con {}: {e}", acc.imap_host))?;
+    tcp.set_read_timeout(Some(Duration::from_secs(90))).ok();
+    tcp.set_write_timeout(Some(Duration::from_secs(60))).ok();
+    let tls = native_tls::TlsConnector::new()
+        .map_err(|e| e.to_string())?
+        .connect(&acc.imap_host, tcp)
+        .map_err(|e| format!("TLS: {e}"))?;
+    let mut client = imap::Client::new(tls);
+    client.read_greeting().map_err(imap_err)?;
+    let user = acc.login().to_string();
+    match acc.auth {
+        AuthKind::Password => {
+            let pass = account_secret(acc)?;
+            client.login(&user, &pass).map_err(|(e, _)| format!("Acceso rechazado: {}", imap_err(e)))
+        }
+        AuthKind::OauthGoogle => {
+            let t = access_token(acc, client_id, token)?;
+            let auth = XOAuth2 { user, token: t };
+            client.authenticate("XOAUTH2", &auth).map_err(|(e, _)| {
+                token.invalidate();
+                format!("Google rechazó el acceso: {}", imap_err(e))
+            })
+        }
+    }
 }
 
 struct Worker {
@@ -193,60 +304,11 @@ impl Worker {
         }
     }
 
-    fn secret(&self) -> Result<String, String> {
-        match self.acc.auth {
-            AuthKind::Password => crate::secrets::get(&crate::secrets::password_key(&self.acc.id))
-                .ok_or_else(|| "Falta la contraseña de la cuenta".to_string()),
-            AuthKind::OauthGoogle => {
-                crate::secrets::get(&crate::secrets::refresh_key(&self.acc.id))
-                    .ok_or_else(|| "La cuenta no está autorizada con Google".to_string())
-            }
-        }
-    }
-
-    fn access_token(&mut self) -> Result<String, String> {
-        let refresh = self.secret()?;
-        let secret = crate::secrets::get(crate::secrets::GOOGLE_SECRET_KEY).unwrap_or_default();
-        let id = self.settings.google_client_id.clone();
-        if id.is_empty() {
-            return Err("Falta el ID de cliente OAuth de Google".into());
-        }
-        self.token.get(&id, &secret, &refresh)
-    }
-
     fn connect(&mut self) -> Result<&mut Session, String> {
         if self.session.is_none() {
             self.status("Conectando…");
-            let addr = (self.acc.imap_host.as_str(), self.acc.imap_port)
-                .to_socket_addrs()
-                .map_err(|e| format!("No se encuentra {}: {e}", self.acc.imap_host))?
-                .next()
-                .ok_or("Servidor IMAP sin dirección")?;
-            let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(20))
-                .map_err(|e| format!("Sin conexión con {}: {e}", self.acc.imap_host))?;
-            tcp.set_read_timeout(Some(Duration::from_secs(90))).ok();
-            tcp.set_write_timeout(Some(Duration::from_secs(60))).ok();
-            let tls = native_tls::TlsConnector::new()
-                .map_err(|e| e.to_string())?
-                .connect(&self.acc.imap_host, tcp)
-                .map_err(|e| format!("TLS: {e}"))?;
-            let mut client = imap::Client::new(tls);
-            client.read_greeting().map_err(imap_err)?;
-            let user = self.acc.login().to_string();
-            let session = match self.acc.auth {
-                AuthKind::Password => {
-                    let pass = self.secret()?;
-                    client.login(&user, &pass).map_err(|(e, _)| format!("Acceso rechazado: {}", imap_err(e)))?
-                }
-                AuthKind::OauthGoogle => {
-                    let token = self.access_token()?;
-                    let auth = XOAuth2 { user, token };
-                    client.authenticate("XOAUTH2", &auth).map_err(|(e, _)| {
-                        self.token.invalidate();
-                        format!("Google rechazó el acceso: {}", imap_err(e))
-                    })?
-                }
-            };
+            let id = self.settings.google_client_id.clone();
+            let session = open_session(&self.acc, &id, &mut self.token)?;
             self.session = Some(session);
             self.selected = None;
         }
@@ -608,8 +670,11 @@ impl Worker {
         self.status("Enviando…");
         let msg = crate::mail::build(o)?;
         let (secret, mechs) = match self.acc.auth {
-            AuthKind::Password => (self.secret()?, vec![Mechanism::Plain, Mechanism::Login]),
-            AuthKind::OauthGoogle => (self.access_token()?, vec![Mechanism::Xoauth2]),
+            AuthKind::Password => (account_secret(&self.acc)?, vec![Mechanism::Plain, Mechanism::Login]),
+            AuthKind::OauthGoogle => {
+                let id = self.settings.google_client_id.clone();
+                (access_token(&self.acc, &id, &mut self.token)?, vec![Mechanism::Xoauth2])
+            }
         };
         let builder = match self.acc.smtp_security {
             SmtpSecurity::Starttls => SmtpTransport::starttls_relay(&self.acc.smtp_host),

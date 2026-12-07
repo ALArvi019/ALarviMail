@@ -208,8 +208,9 @@ impl State {
             google_client_id: self.cfg.google_oauth.as_ref().map(|g| g.client_id.clone()).unwrap_or_default(),
         };
         let _ = tx.send(Cmd::SyncAll);
+        let tx_idle = tx.clone();
         self.workers.insert(acc.id.clone(), tx);
-        worker::spawn(acc, settings, rx, self.sink.clone());
+        worker::spawn(acc, settings, rx, tx_idle, self.sink.clone());
     }
 
     fn is_dark(&self) -> bool {
