@@ -21,14 +21,19 @@ Medido en un portátil con KDE en X11, versión release: unos 30 MB de RSS en to
 * Varias cuentas IMAP y SMTP, con vista unificada «Todas las cuentas» o por cuenta.
 * Gmail con contraseña de aplicación o con OAuth2 (XOAUTH2) usando tu propio cliente de Google Cloud.
 * Modo claro, oscuro o el del sistema.
-* Buscador instantáneo sobre la caché local (SQLite FTS5, sin distinguir tildes) y, al pulsar Intro, búsqueda en el servidor (en Gmail con su misma sintaxis, `from:`, `has:attachment`...).
+* Buscador instantáneo sobre la caché local (SQLite FTS5, sin distinguir tildes) con los operadores de Gmail, y botón de filtros con los más usados. Al pulsar Intro, la misma búsqueda va al servidor.
 * Filtro de no leídos. La sincronización trae siempre todos los no leídos, aunque sean antiguos.
-* Firma HTML por cuenta, que se puede quitar al redactar.
-* Redactar, responder, responder a todos y reenviar, con Cc, Cco, adjuntos y autocompletado de direcciones.
-* Archivar, eliminar, marcar como spam, destacar y marcar como no leído.
+* Correos HTML con formato: negrita, cursiva, listas y enlaces que se pueden pulsar, sin navegador embebido. En Gmail, un botón abre el mensaje en su web.
+* Redactar en una ventana aparte, que se puede mover mientras consultas otros correos. Cc, Cco, adjuntos (también arrastrándolos a la ventana) y sugerencias de direcciones de quien te escribe y de a quien escribes.
+* Listas de destinatarios con nombre, por ejemplo una por cliente, que añaden de una vez Para y Cc.
+* Cuenta atrás antes de enviar, de 15 segundos por defecto, para poder cancelar.
+* Firma HTML por cuenta, plegada al redactar y que se puede quitar.
+* Asistente de IA opcional: traducir el mensaje, redactar a partir de unas indicaciones y revisar ortografía y redacción. Usa el comando que configures.
+* Selección múltiple con Ctrl y Mayús, y acciones en lote: archivar, eliminar, marcar como leído o no leído.
+* Punto de estado de la sincronización, que parpadea mientras sincroniza y muestra la hora de la última.
 * Adjuntos: se descargan bajo demanda y se guardan donde elijas.
 * Avisos de correo nuevo en el escritorio.
-* Atajos de teclado al estilo Gmail.
+* Ventana sin barra del sistema, con sus botones integrados, y atajos de teclado al estilo Gmail.
 
 ![ALarviMail en modo oscuro](docs/oscuro.png)
 
@@ -47,7 +52,24 @@ Medido en un portátil con KDE en X11, versión release: unos 30 MB de RSS en to
 | `s` | Destacar |
 | `u` | Marcar como no leído |
 | `!` | Spam |
-| `Esc` | Cerrar diálogo o limpiar búsqueda |
+| `Esc` | Cerrar diálogo, quitar la selección o limpiar la búsqueda |
+| Ctrl + clic | Marcar o desmarcar un correo |
+| Mayús + clic | Marcar un tramo de correos |
+
+## Búsqueda
+
+Lo que escribes se busca al momento en la caché local. Con Intro se pregunta también al servidor, y en Gmail con su misma sintaxis. En local se entienden estos operadores:
+
+| Operador | Ejemplo |
+| --- | --- |
+| Remitente, destinatario, copia | `from:ana`, `to:luis@example.com`, `cc:equipo` |
+| Asunto y nombre de adjunto | `subject:factura`, `filename:pdf` |
+| Con adjuntos, leídos, destacados | `has:attachment`, `is:unread`, `is:read`, `is:starred` |
+| Carpeta o etiqueta | `in:inbox`, `in:sent`, `in:trash`, `in:spam`, `in:anywhere`, `label:clientes` |
+| Fechas | `after:2026/01/31`, `before:2026/03/01`, `newer_than:7d`, `older_than:1y` |
+| Excluir una palabra | `-borrador` |
+
+Con una caché de 50 000 mensajes, una búsqueda tarda unos 5 ms y la memoria apenas cambia: SQLite trabaja desde disco y solo se cargan las filas que se ven.
 
 ## Instalación
 
@@ -70,7 +92,7 @@ cd ALarviMail
 ./packaging/install.sh
 ```
 
-El script compila en modo release y deja el binario en `~/.local/bin/alarvimail` y el lanzador en el menú de aplicaciones.
+El script compila en modo release, deja el binario en `~/.local/bin/alarvimail` y añade el lanzador con su icono al menú de aplicaciones. El lanzador lleva la ruta completa, así que funciona aunque `~/.local/bin` no esté en el PATH del escritorio. Para quitarlo todo, `./packaging/install.sh --uninstall` (la configuración y la caché se quedan).
 
 ## Añadir una cuenta
 
@@ -89,7 +111,7 @@ Nada de esto va al repositorio:
 
 | Qué | Dónde |
 | --- | --- |
-| Configuración y firmas | `~/.config/alarvimail/config.toml` (permisos 0600) |
+| Configuración, firmas, listas de destinatarios e IA | `~/.config/alarvimail/config.toml` (permisos 0600) |
 | Contraseñas, tokens y secreto OAuth | Llavero del sistema (KWallet o GNOME Keyring, vía Secret Service). Si no hay llavero, `~/.local/share/alarvimail/secrets.toml` con permisos 0600 |
 | Caché de correo | `~/.local/share/alarvimail/cache.sqlite3` |
 
@@ -113,7 +135,28 @@ smtp_security = "starttls"   # starttls o tls
 auth = "password"            # password u oauth_google
 signature_html = "--<br>Nombre Apellido"
 color = "#1a73e8"
+
+# Listas de destinatarios: aparecen al redactar en «Listas».
+[[recipient_lists]]
+name = "Cliente Ejemplo"
+to = "Ana <ana@example.com>, luis@example.com"
+cc = "equipo@example.com"
 ```
+
+Otras opciones:
+
+```toml
+send_delay = 15          # segundos de espera antes de enviar, 0 para enviar al momento
+translate_to = "español" # idioma al que se traduce
+
+# IA opcional. El comando recibe la petición completa por la entrada estándar y
+# devuelve el texto por la salida. Sirve cualquier herramienta de línea de
+# comandos que haga eso con el modelo que prefieras.
+ai_command = "mi-ia --modelo barato"
+ai_style = "Tono cordial y frases cortas."   # indicaciones que la IA respeta al redactar y revisar
+```
+
+Las listas y las indicaciones de la IA también se editan desde Ajustes.
 
 ## Desarrollo
 
@@ -128,8 +171,9 @@ Estructura:
 * `src/worker.rs`: hilo por cuenta, IMAP, SMTP y sincronización incremental por UID.
 * `src/store.rs`: caché SQLite y búsqueda FTS5.
 * `src/mail.rs`: lectura de mensajes y construcción de los salientes.
+* `src/rich.rs`: HTML y texto plano a texto con estilos para mostrarlos.
 * `src/oauth.rs`: OAuth2 de Google con PKCE y redirección local.
-* `ui/`: interfaz en Slint.
+* `ui/`: interfaz en Slint. `compose.slint` es la ventana de redactar.
 
 La hoja de ruta está en las [issues](https://github.com/ALArvi019/ALarviMail/issues).
 
