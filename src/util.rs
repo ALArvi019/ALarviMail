@@ -174,6 +174,11 @@ pub fn pick_save(name: &str) -> Option<String> {
 const MONTHS: [&str; 12] = [
     "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
 ];
+const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+fn month(m0: u32) -> &'static str {
+    if crate::i18n::english() { MONTHS_EN[m0 as usize] } else { MONTHS[m0 as usize] }
+}
 
 /// Fecha corta al estilo Gmail: hora si es hoy, día y mes si es este año.
 pub fn short_date(ts: i64) -> String {
@@ -184,7 +189,11 @@ pub fn short_date(ts: i64) -> String {
     if d.date_naive() == now.date_naive() {
         d.format("%H:%M").to_string()
     } else if d.year() == now.year() {
-        format!("{} {}", d.day(), MONTHS[d.month0() as usize])
+        if crate::i18n::english() {
+            format!("{} {}", month(d.month0()), d.day())
+        } else {
+            format!("{} {}", d.day(), month(d.month0()))
+        }
     } else {
         d.format("%d/%m/%y").to_string()
     }
@@ -194,13 +203,10 @@ pub fn long_date(ts: i64) -> String {
     let Some(d): Option<DateTime<Local>> = Local.timestamp_opt(ts, 0).single() else {
         return String::new();
     };
-    format!(
-        "{} {} {}, {}",
-        d.day(),
-        MONTHS[d.month0() as usize],
-        d.year(),
-        d.format("%H:%M")
-    )
+    if crate::i18n::english() {
+        return format!("{} {}, {}, {}", month(d.month0()), d.day(), d.year(), d.format("%H:%M"));
+    }
+    format!("{} {} {}, {}", d.day(), month(d.month0()), d.year(), d.format("%H:%M"))
 }
 
 pub fn html_escape(s: &str) -> String {

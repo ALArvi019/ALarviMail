@@ -107,6 +107,9 @@ fn when(value: &str) -> Option<(NaiveDateTime, bool)> {
 }
 
 const DAYS: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+const DAYS_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MONTHS_EN: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const MONTHS: [&str; 12] =
     ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
@@ -114,21 +117,26 @@ const MONTHS: [&str; 12] =
 pub fn describe_when(ev: &Event) -> String {
     use chrono::{Datelike, Timelike};
     let Some((start, all_day)) = when(&ev.start) else { return ev.start.clone() };
-    let day = format!(
-        "{} {} de {}",
-        DAYS[start.weekday().num_days_from_monday() as usize],
-        start.day(),
-        MONTHS[start.month0() as usize]
-    );
+    let en = crate::i18n::english();
+    let wd = start.weekday().num_days_from_monday() as usize;
+    let day = if en {
+        format!("{}, {} {}", DAYS_EN[wd], MONTHS_EN[start.month0() as usize], start.day())
+    } else {
+        format!("{} {} de {}", DAYS[wd], start.day(), MONTHS[start.month0() as usize])
+    };
     if all_day {
-        return format!("{day}, todo el día");
+        return format!("{day}, {}", crate::i18n::t("todo el día"));
     }
     let end = when(&ev.end).map(|(e, _)| e);
-    let mut s = match end {
-        Some(e) if e.date() == start.date() => {
+    let mut s = match (end, en) {
+        (Some(e), false) if e.date() == start.date() => {
             format!("{day}, de {:02}:{:02} a {:02}:{:02}", start.hour(), start.minute(), e.hour(), e.minute())
         }
-        _ => format!("{day}, a las {:02}:{:02}", start.hour(), start.minute()),
+        (Some(e), true) if e.date() == start.date() => {
+            format!("{day}, {:02}:{:02} to {:02}:{:02}", start.hour(), start.minute(), e.hour(), e.minute())
+        }
+        (_, false) => format!("{day}, a las {:02}:{:02}", start.hour(), start.minute()),
+        (_, true) => format!("{day}, at {:02}:{:02}", start.hour(), start.minute()),
     };
     if !ev.start_tz.is_empty() {
         s.push_str(&format!(" ({})", ev.start_tz));

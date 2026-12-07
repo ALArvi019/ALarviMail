@@ -132,7 +132,7 @@ export component ComposeWindow inherits Window {
                 height: 38px;
                 spacing: 8px;
                 Text {
-                    text: "De";
+                    text: @tr("De");
                     color: Theme.text-2;
                     vertical-alignment: center;
                     width: 44px;
@@ -148,13 +148,13 @@ export component ComposeWindow inherits Window {
                 }
             }
             to-line := AddrLine {
-                label: "Para";
+                label: @tr("Para");
                 text <=> root.c-to;
                 edited(t) => {
                     root.recipients-edited("to", t);
                 }
                 if root.groups.length > 0: Text {
-                    text: "Listas";
+                    text: @tr("Listas");
                     color: root.show-groups ? Theme.accent : Theme.text-2;
                     vertical-alignment: center;
                     TouchArea {
@@ -165,7 +165,7 @@ export component ComposeWindow inherits Window {
                     }
                 }
                 if !root.c-show-cc: Text {
-                    text: "Cc Cco";
+                    text: @tr("Cc Cco");
                     color: Theme.text-2;
                     vertical-alignment: center;
                     TouchArea {
@@ -183,7 +183,7 @@ export component ComposeWindow inherits Window {
                 padding-bottom: 6px;
                 spacing: 6px;
                 Text {
-                    text: "Añadir los destinatarios de una lista";
+                    text: @tr("Añadir los destinatarios de una lista");
                     color: Theme.text-2;
                     font-size: 12px;
                 }
@@ -227,7 +227,7 @@ export component ComposeWindow inherits Window {
             }
             if root.c-show-cc: VerticalLayout {
                 AddrLine {
-                    label: "Cc";
+                    label: @tr("Cc");
                     text <=> root.c-cc;
                     edited(t) => {
                         root.recipients-edited("cc", t);
@@ -235,7 +235,7 @@ export component ComposeWindow inherits Window {
                 }
                 Divider { }
                 AddrLine {
-                    label: "Cco";
+                    label: @tr("Cco");
                     text <=> root.c-bcc;
                     edited(t) => {
                         root.recipients-edited("bcc", t);
@@ -280,7 +280,7 @@ export component ComposeWindow inherits Window {
                 }
                 if subject-input.text == "": Text {
                     x: 0;
-                    text: "Asunto";
+                    text: @tr("Asunto");
                     color: Theme.text-3;
                     vertical-alignment: center;
                     height: parent.height;
@@ -298,12 +298,12 @@ export component ComposeWindow inherits Window {
                 spacing: 8px;
                 alignment: start;
                 Text {
-                    text: "Enviar";
+                    text: @tr("Enviar");
                     color: Theme.text-2;
                     font-size: 12px;
                     vertical-alignment: center;
                 }
-                for opt[i] in ["dentro de una hora", "mañana a las 8:00", "el lunes a las 8:00"]: Chip {
+                for opt[i] in [@tr("dentro de una hora"), @tr("mañana a las 8:00"), @tr("el lunes a las 8:00")]: Chip {
                     text: opt;
                     clicked => {
                         root.show-schedule = false;
@@ -323,7 +323,7 @@ export component ComposeWindow inherits Window {
                 padding-right: 16px;
                 spacing: 8px;
                 Text {
-                    text: "Di qué quieres escribir. Si ya hay texto, la IA lo usa como borrador.";
+                    text: @tr("Di qué quieres escribir. Si ya hay texto, la IA lo usa como borrador.");
                     color: Theme.text-2;
                     font-size: 12px;
                     wrap: word-wrap;
@@ -348,7 +348,7 @@ export component ComposeWindow inherits Window {
                     if ai-input.text == "": Text {
                         x: 10px;
                         y: 8px;
-                        text: "Por ejemplo: dile que el informe llega el lunes, tono cordial";
+                        text: @tr("Por ejemplo: dile que el informe llega el lunes, tono cordial");
                         color: Theme.text-3;
                     }
                 }
@@ -356,7 +356,7 @@ export component ComposeWindow inherits Window {
                     spacing: 8px;
                     alignment: start;
                     Pill {
-                        text: root.ai-busy ? "Escribiendo…" : "Redactar";
+                        text: root.ai-busy ? @tr("Escribiendo…") : @tr("Redactar");
                         icon: Icons.magic;
                         primary: true;
                         enabled: !root.ai-busy && root.ai-prompt != "";
@@ -385,10 +385,10 @@ export component ComposeWindow inherits Window {
                 height: 26px;
                 Switch {
                     checked <=> root.c-signature;
-                    text: "Incluir firma";
+                    text: @tr("Incluir firma");
                 }
                 if root.c-signature: Text {
-                    text: root.c-show-signature ? "Ocultar" : "Ver firma";
+                    text: root.c-show-signature ? @tr("Ocultar") : @tr("Ver firma");
                     color: Theme.accent;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -459,7 +459,7 @@ export component ComposeWindow inherits Window {
             spacing: 8px;
             alignment: start;
             if root.c-countdown <= 0: Pill {
-                text: root.c-sending ? "Enviando…" : "Enviar";
+                text: root.c-sending ? @tr("Enviando…") : @tr("Enviar");
                 icon: Icons.send;
                 primary: true;
                 enabled: !root.c-sending;
@@ -468,7 +468,7 @@ export component ComposeWindow inherits Window {
                 }
             }
             if root.c-countdown > 0: Pill {
-                text: "Cancelar envío (" + root.c-countdown + ")";
+                text: @tr("Cancelar envío (") + root.c-countdown + ")";
                 icon: Icons.close;
                 primary: true;
                 clicked => {
@@ -477,7 +477,7 @@ export component ComposeWindow inherits Window {
             }
             IconButton {
                 icon: Icons.attach;
-                tooltip: "Adjuntar archivos";
+                tooltip: @tr("Adjuntar archivos");
                 tooltip-above: true;
                 clicked => {
                     root.attach();
@@ -486,7 +486,7 @@ export component ComposeWindow inherits Window {
             if root.c-countdown <= 0: IconButton {
                 icon: Icons.schedule;
                 tint: root.show-schedule ? Theme.accent : Theme.text-2;
-                tooltip: "Programar envío";
+                tooltip: @tr("Programar envío");
                 tooltip-above: true;
                 clicked => {
                     root.show-schedule = !root.show-schedule;
@@ -495,7 +495,7 @@ export component ComposeWindow inherits Window {
             if root.ai-available: IconButton {
                 icon: Icons.magic;
                 tint: root.show-ai ? Theme.accent : Theme.text-2;
-                tooltip: "Redactar con IA";
+                tooltip: @tr("Redactar con IA");
                 tooltip-above: true;
                 clicked => {
                     root.show-ai = !root.show-ai;
@@ -503,7 +503,7 @@ export component ComposeWindow inherits Window {
             }
             if root.ai-available: IconButton {
                 icon: Icons.spellcheck;
-                tooltip: root.ai-busy ? "Revisando…" : "Revisar ortografía y redacción";
+                tooltip: root.ai-busy ? @tr("Revisando…") : @tr("Revisar ortografía y redacción");
                 tooltip-above: true;
                 enabled: !root.ai-busy && root.c-body != "";
                 clicked => {
@@ -512,7 +512,7 @@ export component ComposeWindow inherits Window {
             }
             if root.ai-can-undo: IconButton {
                 icon: Icons.undo;
-                tooltip: "Deshacer el cambio de la IA";
+                tooltip: @tr("Deshacer el cambio de la IA");
                 tooltip-above: true;
                 enabled: !root.ai-busy;
                 clicked => {
@@ -520,7 +520,7 @@ export component ComposeWindow inherits Window {
                 }
             }
             if root.ai-busy: Text {
-                text: "La IA está trabajando…";
+                text: @tr("La IA está trabajando…");
                 color: Theme.text-2;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -530,7 +530,7 @@ export component ComposeWindow inherits Window {
             }
             IconButton {
                 icon: Icons.delete;
-                tooltip: "Descartar borrador";
+                tooltip: @tr("Descartar borrador");
                 tooltip-above: true;
                 clicked => {
                     root.discard();
@@ -544,7 +544,7 @@ export component ComposeWindow inherits Window {
         border-color: Theme.accent;
         border-radius: 8px;
         Text {
-            text: "Suelta para adjuntar";
+            text: @tr("Suelta para adjuntar");
             color: Theme.accent;
             font-size: 18px;
             font-weight: 600;

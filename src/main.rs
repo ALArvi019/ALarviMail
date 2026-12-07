@@ -2,6 +2,7 @@
 
 mod config;
 mod ics;
+mod i18n;
 mod images;
 mod instance;
 mod mail;
@@ -21,6 +22,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 use store::View;
+use i18n::{f as tf, t};
 use worker::{Cmd, Event};
 
 slint::include_modules!();
@@ -222,10 +224,17 @@ impl State {
         let Some(cmd) = self.cfg.ai_command.clone().filter(|c| !c.trim().is_empty()) else { return };
         let Some(text) = store::get_full(&self.db, id).and_then(|f| f.body_text) else { return };
         let text: String = text.chars().take(MAX_BODY_CHARS).collect();
-        let text = format!(
-            "Traduce al {} el correo que va al final. Si ya está en ese idioma, devuélvelo tal cual. Responde solo con la traducción, sin comentarios ni comillas, conservando párrafos, listas y enlaces.\n\nCorreo:\n{text}",
-            self.cfg.translate_to
-        );
+        // En inglés, si no se ha elegido otro idioma de destino, se traduce al inglés.
+        let target = if i18n::english() && self.cfg.translate_to == "español" { "English".to_string() } else { self.cfg.translate_to.clone() };
+        let text = if i18n::english() {
+            format!(
+                "Translate the email at the end into {target}. If it is already in that language, return it unchanged. Reply only with the translation, without comments or quotes, keeping paragraphs, lists and links.\n\nEmail:\n{text}"
+            )
+        } else {
+            format!(
+                "Traduce al {target} el correo que va al final. Si ya está en ese idioma, devuélvelo tal cual. Responde solo con la traducción, sin comentarios ni comillas, conservando párrafos, listas y enlaces.\n\nCorreo:\n{text}"
+            )
+        };
         self.ui().set_r_translating(true);
         std::thread::spawn(move || {
             let result = util::run_filter(&cmd, &text);
@@ -242,8 +251,8 @@ impl State {
                             s.show_translation = true;
                             s.show_message(id);
                         }
-                        Ok(_) => ui.set_error("La traducción ha llegado vacía".into()),
-                        Err(e) => ui.set_error(format!("No se pudo traducir: {e}").into()),
+                        Ok(_) => ui.set_error(t("La traducción ha llegado vacía").into()),
+                        Err(e) => ui.set_error(tf("No se pudo traducir: {}", &[&e]).into()),
                     }
                 });
             });
@@ -331,6 +340,7 @@ impl State {
         ui.set_ai_style(self.cfg.ai_style.clone().into());
         ui.set_send_delay(self.cfg.send_delay as i32);
         ui.set_pane(self.cfg.reading_pane);
+        ui.set_language(self.cfg.language.clone().into());
         ui.set_conversations(self.cfg.conversations);
         ui.set_tray_on(self.cfg.tray);
         ui.set_scale_pct(self.cfg.scale.map(|s| (s * 100.0).round() as i32).unwrap_or(0));
@@ -383,7 +393,7 @@ impl State {
             let count = if role == "inbox" || role == "junk" { *unread.get(role).unwrap_or(&0) } else { 0 };
             items.push(NavItem {
                 key: format!("role:{role}").into(),
-                label: label.into(),
+                label: t(label).into(),
                 icon: icon(ic),
                 count: count as i32,
                 is_label: false,
@@ -415,23 +425,23 @@ impl State {
 
     fn list_title(&self) -> String {
         if !self.search.trim().is_empty() {
-            return format!("Resultados de «{}»", self.search.trim());
+            return tf("Resultados de «{}»", &[self.search.trim()]);
         }
         let base = match &self.view {
             View::Role(r) => match r.as_str() {
-                "inbox" => "Recibidos".to_string(),
-                "flagged" => "Destacados".into(),
-                "sent" => "Enviados".into(),
-                "drafts" => "Borradores".into(),
-                "all" => "Todos".into(),
-                "junk" => "Spam".into(),
-                "trash" => "Papelera".into(),
+                "inbox" => t("Recibidos").to_string(),
+                "flagged" => t("Destacados").into(),
+                "sent" => t("Enviados").into(),
+                "drafts" => t("Borradores").into(),
+                "all" => t("Todos").into(),
+                "junk" => t("Spam").into(),
+                "trash" => t("Papelera").into(),
                 other => other.to_string(),
             },
             View::Folder(_, name) => util::decode_mutf7(name),
         };
         if self.unread_only {
-            format!("{base}, sin leer")
+            tf("{}, sin leer", &[&base])
         } else {
             base
         }
@@ -523,7 +533,7 @@ impl State {
         let items: Vec<FilterChip> = CHIPS
             .iter()
             .map(|(label, token)| FilterChip {
-                label: (*label).into(),
+                label: t(label).into(),
                 token: (*token).into(),
                 active: if token.ends_with(':') { words.iter().any(|w| w.starts_with(token)) } else { words.contains(token) },
             })
@@ -595,7 +605,7 @@ impl State {
         let _ = ui.show();
         if let Some(m) = instance::parse_mailto(msg) {
             let acc = self.account.clone();
-            self.open_compose(&acc, "Mensaje nuevo", &m.to, &m.cc, &m.subject, &m.body, ComposeCtx::default());
+            self.open_compose(&acc, t("Mensaje nuevo"), &m.to, &m.cc, &m.subject, &m.body, ComposeCtx::default());
             if let Some(cw) = self.cwh() {
                 if !m.bcc.is_empty() {
                     cw.set_c_bcc(m.bcc.into());
@@ -625,7 +635,7 @@ impl State {
         tray.on_compose(|| {
             with(|s| {
                 let acc = s.account.clone();
-                s.open_compose(&acc, "Mensaje nuevo", "", "", "", "", ComposeCtx::default());
+                s.open_compose(&acc, t("Mensaje nuevo"), "", "", "", "", ComposeCtx::default());
             });
         });
         tray.on_refresh(|| {
@@ -659,11 +669,11 @@ impl State {
             .map(|q| {
                 let o: mail::Outgoing = serde_json::from_str(&q.payload).unwrap_or_default();
                 let when = if self.in_flight.contains(&q.id) {
-                    "Enviando…".to_string()
+                    t("Enviando…").to_string()
                 } else if q.error.is_empty() {
-                    format!("Se enviará el {}", util::long_date(q.due))
+                    tf("Se enviará el {}", &[&util::long_date(q.due)])
                 } else {
-                    format!("Reintento el {}", util::long_date(q.due))
+                    tf("Reintento el {}", &[&util::long_date(q.due)])
                 };
                 OutboxItem { id: q.id as i32, subject: o.subject.into(), to: o.to.into(), when: when.into(), error: q.error.into() }
             })
@@ -679,7 +689,7 @@ impl State {
                 continue;
             }
             let Ok(msg) = serde_json::from_str::<mail::Outgoing>(&q.payload) else {
-                let _ = store::outbox_retry(&self.db, q.id, now + 86_400 * 365, "No se pudo leer el mensaje guardado");
+                let _ = store::outbox_retry(&self.db, q.id, now + 86_400 * 365, t("No se pudo leer el mensaje guardado"));
                 continue;
             };
             self.in_flight.insert(q.id);
@@ -776,9 +786,9 @@ impl State {
                     let permanent = ids.iter().filter(|id| self.in_trash_or_junk(**id)).count();
                     if permanent > 0 {
                         let text = if permanent == 1 {
-                            "El mensaje se borrará del servidor y no se podrá recuperar.".to_string()
+                            t("El mensaje se borrará del servidor y no se podrá recuperar.").to_string()
                         } else {
-                            format!("{permanent} mensajes se borrarán del servidor y no se podrán recuperar.")
+                            tf("{} mensajes se borrarán del servidor y no se podrán recuperar.", &[&permanent.to_string()])
                         };
                         self.pending_delete = ids;
                         let ui = self.ui();
@@ -825,7 +835,7 @@ impl State {
         for a in &self.cfg.accounts {
             let last = self.synced.get(&a.id).copied();
             let failed = self.failed.get(&a.id).copied().unwrap_or(false);
-            let when = last.map(util::time_of_day).unwrap_or_else(|| "nunca".into());
+            let when = last.map(util::time_of_day).unwrap_or_else(|| t("nunca").into());
             let state = if failed {
                 4
             } else if last.is_none_or(|t| now - t > stale_after) {
@@ -834,8 +844,8 @@ impl State {
                 1
             };
             worst = worst.max(state);
-            let tail = if failed { ", con error" } else { "" };
-            lines.push(format!("{}: última sincronización {when}{tail}", a.email));
+            let tail = if failed { t(", con error") } else { "" };
+            lines.push(format!("{}{tail}", tf("{}: última sincronización {}", &[&a.email, &when])));
         }
         let state = if self.cfg.accounts.is_empty() {
             0
@@ -870,7 +880,7 @@ impl State {
         let own = self.cfg.account(&full.row.account).map(|a| a.email.to_lowercase()).unwrap_or_default();
         match &cal {
             Some(ev) => {
-                ui.set_r_cal_title(if ev.summary.is_empty() { "Evento".into() } else { ev.summary.clone().into() });
+                ui.set_r_cal_title(if ev.summary.is_empty() { t("Evento").into() } else { ev.summary.clone().into() });
                 ui.set_r_cal_when(ics::describe_when(ev).into());
                 ui.set_r_cal_where(ev.location.clone().into());
                 let org = if ev.organizer_name.is_empty() { ev.organizer.clone() } else { ev.organizer_name.clone() };
@@ -945,7 +955,7 @@ impl State {
                 ui.set_r_loading(false);
                 let gmail = self.cfg.account(&full.row.account).is_some_and(|a| a.is_gmail());
                 ui.set_r_has_html(full.body_html.is_some() || gmail);
-                ui.set_r_web_label(if gmail { "Abrir en Gmail" } else { "Ver en el navegador" }.into());
+                ui.set_r_web_label(t(if gmail { "Abrir en Gmail" } else { "Ver en el navegador" }).into());
                 let links = full.body_html.as_deref().map(|h| util::extract_links(h, 60)).unwrap_or_default();
                 let links: Vec<SharedString> = links.into_iter().map(Into::into).collect();
                 ui.set_r_links(ModelRc::new(VecModel::from(links)));
@@ -1111,7 +1121,7 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     fn open_compose(&mut self, account: &str, title: &str, to: &str, cc: &str, subject: &str, body: &str, ctx: ComposeCtx) {
         if self.cfg.accounts.is_empty() {
-            self.ui().set_error("Añade una cuenta antes de escribir".into());
+            self.ui().set_error(t("Añade una cuenta antes de escribir").into());
             return;
         }
         let ui = self.ensure_compose();
@@ -1371,36 +1381,63 @@ impl State {
         let Some(cmd) = self.cfg.ai_command.clone().filter(|c| !c.trim().is_empty()) else { return };
         let body = cw.get_c_body().to_string();
         let style = self.cfg.ai_style.trim().to_string();
-        let style = if style.is_empty() { String::new() } else { format!("Indicaciones de estilo que debes respetar siempre:\n{style}\n\n") };
+        // Las peticiones van en el idioma de la interfaz.
+        let en = i18n::english();
+        let style = match (style.is_empty(), en) {
+            (true, _) => String::new(),
+            (false, false) => format!("Indicaciones de estilo que debes respetar siempre:\n{style}\n\n"),
+            (false, true) => format!("Style instructions you must always follow:\n{style}\n\n"),
+        };
         let prompt = if review {
             if body.trim().is_empty() {
                 return;
             }
-            format!(
-                "Revisa la ortografía, la gramática y la redacción del correo que va al final. Corrige los errores y mejora la claridad sin cambiar el sentido, el idioma ni el tono.\n{style}Responde solo con el texto corregido, sin comentarios, sin comillas y sin asunto ni firma.\n\nCorreo:\n{body}"
-            )
+            if en {
+                format!(
+                    "Check the spelling, grammar and wording of the email at the end. Fix the mistakes and improve clarity without changing the meaning, the language or the tone.\n{style}Reply only with the corrected text, without comments, quotes, subject or signature.\n\nEmail:\n{body}"
+                )
+            } else {
+                format!(
+                    "Revisa la ortografía, la gramática y la redacción del correo que va al final. Corrige los errores y mejora la claridad sin cambiar el sentido, el idioma ni el tono.\n{style}Responde solo con el texto corregido, sin comentarios, sin comillas y sin asunto ni firma.\n\nCorreo:\n{body}"
+                )
+            }
         } else {
             let wish = cw.get_ai_prompt().to_string();
             if wish.trim().is_empty() {
                 return;
             }
-            let mut p = format!(
-                "Redacta el cuerpo de un correo electrónico siguiendo estas instrucciones: {wish}\n\n{style}Responde solo con el cuerpo del correo, sin asunto, sin firma, sin comillas y sin comentarios.\n"
-            );
+            let (head, subj_l, to_l, draft_l, quoted_l) = if en {
+                (
+                    format!("Write the body of an email following these instructions: {wish}\n\n{style}Reply only with the body of the email, without subject, signature, quotes or comments.\n"),
+                    "Subject",
+                    "Recipients",
+                    "Current draft, use it as a base",
+                    "Email being replied to",
+                )
+            } else {
+                (
+                    format!("Redacta el cuerpo de un correo electrónico siguiendo estas instrucciones: {wish}\n\n{style}Responde solo con el cuerpo del correo, sin asunto, sin firma, sin comillas y sin comentarios.\n"),
+                    "Asunto",
+                    "Destinatarios",
+                    "Borrador actual, úsalo como base",
+                    "Correo al que se responde",
+                )
+            };
+            let mut p = head;
             let subject = cw.get_c_subject().to_string();
             if !subject.trim().is_empty() {
-                p.push_str(&format!("\nAsunto: {subject}\n"));
+                p.push_str(&format!("\n{subj_l}: {subject}\n"));
             }
             let to = cw.get_c_to().to_string();
             if !to.trim().is_empty() {
-                p.push_str(&format!("Destinatarios: {to}\n"));
+                p.push_str(&format!("{to_l}: {to}\n"));
             }
             if !body.trim().is_empty() {
-                p.push_str(&format!("\nBorrador actual, úsalo como base:\n{body}\n"));
+                p.push_str(&format!("\n{draft_l}:\n{body}\n"));
             }
             if !self.compose.quoted_text.is_empty() {
                 let q: String = self.compose.quoted_text.chars().take(20_000).collect();
-                p.push_str(&format!("\nCorreo al que se responde:\n{q}\n"));
+                p.push_str(&format!("\n{quoted_l}:\n{q}\n"));
             }
             p
         };
@@ -1419,8 +1456,8 @@ impl State {
                             cw.set_ai_can_undo(true);
                             cw.set_show_ai(false);
                         }
-                        Ok(_) => cw.set_c_error("La IA no ha devuelto texto".into()),
-                        Err(e) => cw.set_c_error(format!("La IA ha fallado: {e}").into()),
+                        Ok(_) => cw.set_c_error(t("La IA no ha devuelto texto").into()),
+                        Err(e) => cw.set_c_error(tf("La IA ha fallado: {}", &[&e]).into()),
                     }
                 });
             });
@@ -1463,7 +1500,7 @@ impl State {
             draft_id: Some(id),
             ..Default::default()
         };
-        let title = if full.row.subject.is_empty() { "Borrador".to_string() } else { format!("Borrador: {}", full.row.subject) };
+        let title = if full.row.subject.is_empty() { t("Borrador").to_string() } else { tf("Borrador: {}", &[&full.row.subject]) };
         self.open_compose(&acc.id, &title, &full.to_addrs, &full.cc_addrs, &full.row.subject, &body, ctx);
     }
 
@@ -1493,7 +1530,12 @@ impl State {
                 format!("Fwd: {subject}")
             };
             let header = format!(
-                "---------- Mensaje reenviado ----------\nDe: {who}\nFecha: {when}\nAsunto: {subject}\nPara: {}\n",
+                "{}\n{}: {who}\n{}: {when}\n{}: {subject}\n{}: {}\n",
+                t("---------- Mensaje reenviado ----------"),
+                t("De"),
+                t("Fecha"),
+                t("Asunto"),
+                t("Para"),
                 full.to_addrs
             );
             let quoted_html = format!(
@@ -1506,7 +1548,7 @@ impl State {
                 quoted_text: format!("{header}\n{body_text}"),
                 ..Default::default()
             };
-            self.open_compose(&acc.id, &format!("Reenviar: {subject}"), "", "", &subj, "", ctx);
+            self.open_compose(&acc.id, &tf("Reenviar: {}", &[&subject]), "", "", &subj, "", ctx);
             return;
         }
         let to = if mine(&full.row.from_addr) {
@@ -1528,7 +1570,7 @@ impl State {
             cc = others.join(", ");
         }
         let subj = if subject.to_lowercase().starts_with("re:") { subject.clone() } else { format!("Re: {subject}") };
-        let intro = format!("El {when}, {who} escribió:");
+        let intro = tf("El {}, {} escribió:", &[&when, &who]);
         let quoted_text = format!(
             "{intro}\n{}",
             body_text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
@@ -1547,7 +1589,7 @@ impl State {
             attachments: vec![],
             draft_id: None,
         };
-        self.open_compose(&acc.id, &format!("Responder: {subject}"), &to, &cc, &subj, "", ctx);
+        self.open_compose(&acc.id, &tf("Responder: {}", &[&subject]), &to, &cc, &subj, "", ctx);
         // Si te escribieron a un alias, se responde desde ese alias.
         let seen = format!("{} {}", full.to_addrs, full.cc_addrs).to_lowercase();
         if let (Some(cw), Some(pos)) = (
@@ -1688,10 +1730,10 @@ impl State {
     fn form_to_account(&self, f: &AccountForm) -> Result<Account, String> {
         let email = f.email.trim().to_string();
         if !email.contains('@') {
-            return Err("El correo no es válido".into());
+            return Err(t("El correo no es válido").into());
         }
         if f.imap_host.trim().is_empty() || f.smtp_host.trim().is_empty() {
-            return Err("Faltan los servidores IMAP y SMTP".into());
+            return Err(t("Faltan los servidores IMAP y SMTP").into());
         }
         let id = if f.id.is_empty() {
             let base: String = email
@@ -1719,9 +1761,9 @@ impl State {
             name: f.name.trim().to_string(),
             email,
             imap_host: f.imap_host.trim().to_string(),
-            imap_port: f.imap_port.trim().parse().map_err(|_| "Puerto IMAP no válido")?,
+            imap_port: f.imap_port.trim().parse().map_err(|_| t("Puerto IMAP no válido"))?,
             smtp_host: f.smtp_host.trim().to_string(),
-            smtp_port: f.smtp_port.trim().parse().map_err(|_| "Puerto SMTP no válido")?,
+            smtp_port: f.smtp_port.trim().parse().map_err(|_| t("Puerto SMTP no válido"))?,
             smtp_security: if f.smtp_tls { SmtpSecurity::Tls } else { SmtpSecurity::Starttls },
             auth: if f.oauth { AuthKind::OauthGoogle } else { AuthKind::Password },
             username: if username.is_empty() { None } else { Some(username) },
@@ -1750,12 +1792,12 @@ impl State {
             if !f.password.is_empty() {
                 secrets::set(&secrets::password_key(&acc.id), &f.password);
             } else if secrets::get(&secrets::password_key(&acc.id)).is_none() {
-                ui.set_form_error("Falta la contraseña".into());
+                ui.set_form_error(t("Falta la contraseña").into());
                 return None;
             }
         } else {
             if f.client_id.trim().is_empty() {
-                ui.set_form_error("Falta el ID de cliente de Google".into());
+                ui.set_form_error(t("Falta el ID de cliente de Google").into());
                 return None;
             }
             self.cfg.google_oauth = Some(config::GoogleOauth { client_id: f.client_id.trim().to_string() });
@@ -1769,7 +1811,7 @@ impl State {
             None => self.cfg.accounts.push(acc.clone()),
         }
         if let Err(e) = self.cfg.save() {
-            ui.set_form_error(format!("No se pudo guardar la configuración: {e}").into());
+            ui.set_form_error(tf("No se pudo guardar la configuración: {}", &[&e.to_string()]).into());
             return None;
         }
         let mut form = f.clone();
@@ -1893,7 +1935,7 @@ impl State {
                     self.statuses.insert("borrador".into(), String::new());
                     ui.set_error("".into());
                 }
-                Some(e) => ui.set_error(format!("No se pudo guardar el borrador: {e}").into()),
+                Some(e) => ui.set_error(tf("No se pudo guardar el borrador: {}", &[&e]).into()),
             },
             Event::Sent { error, .. } => match error {
                 None => self.close_compose(false),
@@ -1901,7 +1943,7 @@ impl State {
                     // Sin conexión: a la bandeja de salida, que reintenta sola.
                     let offline = ["onnect", "timed out", "esolv", "etwork", "Sin conexión", "unreachable"].iter().any(|k| e.contains(k));
                     if offline && self.queue_current(chrono::Utc::now().timestamp() + 60).is_ok() {
-                        ui.set_error("Sin conexión: el correo queda en la bandeja de salida y se enviará en cuanto se pueda.".into());
+                        ui.set_error(t("Sin conexión: el correo queda en la bandeja de salida y se enviará en cuanto se pueda.").into());
                     } else if let Some(cw) = &self.cw {
                         cw.set_c_sending(false);
                         cw.set_c_error(e.into());
@@ -1997,6 +2039,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Mismo identificador que el lanzador, para que el escritorio (Wayland y
     // X11) asocie la ventana a su icono y entrada del menú.
     let _ = slint::set_xdg_app_id("io.github.alarvi019.ALarviMail");
+    i18n::init(&cfg.language);
     let weak = ui.as_weak();
     let sink: worker::EventSink = Arc::new(move |ev: Event| {
         let _ = slint::invoke_from_event_loop(move || {
@@ -2257,7 +2300,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     attachments: o.attachments.clone(),
                     draft_id: None,
                 };
-                s.open_compose(&q.account, "Mensaje nuevo", &o.to, &o.cc, &o.subject, &o.body, ctx);
+                s.open_compose(&q.account, t("Mensaje nuevo"), &o.to, &o.cc, &o.subject, &o.body, ctx);
                 if let Some(cw) = s.cwh() {
                     if !o.bcc.is_empty() {
                         cw.set_c_bcc(o.bcc.into());
@@ -2297,10 +2340,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(full) = store::get_full(&s.db, id) else { return };
             let Some(ev) = full.calendar.as_deref().and_then(ics::parse) else { return };
             let Some(acc) = s.cfg.account(&full.row.account).cloned() else { return };
-            let (verb, prefix, answer) = match status.as_str() {
-                "ACCEPTED" => ("ha aceptado", "Aceptado", "Has respondido que sí"),
-                "TENTATIVE" => ("ha respondido quizás a", "Provisional", "Has respondido quizás"),
-                _ => ("ha rechazado", "Rechazado", "Has respondido que no"),
+            let (sentence, prefix, answer) = match status.as_str() {
+                "ACCEPTED" => ("{} ha aceptado la invitación «{}».", t("Aceptado"), t("Has respondido que sí")),
+                "TENTATIVE" => ("{} ha respondido quizás a la invitación «{}».", t("Provisional"), t("Has respondido quizás")),
+                _ => ("{} ha rechazado la invitación «{}».", t("Rechazado"), t("Has respondido que no")),
             };
             let who = if acc.name.is_empty() { acc.email.clone() } else { acc.name.clone() };
             let o = mail::Outgoing {
@@ -2308,7 +2351,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 from_addr: acc.email.clone(),
                 to: ev.organizer.clone(),
                 subject: format!("{prefix}: {}", ev.summary),
-                body: format!("{who} {verb} la invitación «{}».", ev.summary),
+                body: tf(sentence, &[&who, &ev.summary]),
                 calendar: Some(ics::reply(&ev, &acc.email, &acc.name, &status)),
                 ..Default::default()
             };
@@ -2464,7 +2507,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_compose(|| {
         with(|s| {
             let acc = s.account.clone();
-            s.open_compose(&acc, "Mensaje nuevo", "", "", "", "", ComposeCtx::default());
+            s.open_compose(&acc, t("Mensaje nuevo"), "", "", "", "", ComposeCtx::default());
         });
     });
     ui.on_edit_list(|i| {
@@ -2492,7 +2535,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 None => s.cfg.recipient_lists.push(list),
             }
             if let Err(e) = s.cfg.save() {
-                ui.set_error(format!("No se pudo guardar la configuración: {e}").into());
+                ui.set_error(tf("No se pudo guardar la configuración: {}", &[&e.to_string()]).into());
             }
             ui.set_list_open(false);
             s.refresh_accounts();
@@ -2518,6 +2561,13 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = s.cfg.save();
             s.set_tray(on);
             s.ui().set_tray_on(on);
+        });
+    });
+    ui.on_set_language(|lang| {
+        with(|s| {
+            s.cfg.language = lang.to_string();
+            let _ = s.cfg.save();
+            s.ui().set_language(lang);
         });
     });
     ui.on_set_scale(|pct| {
@@ -2570,7 +2620,7 @@ fn main() -> Result<(), slint::PlatformError> {
         with(|s| {
             s.cfg.ai_style = text.trim().to_string();
             if let Err(e) = s.cfg.save() {
-                s.ui().set_error(format!("No se pudo guardar la configuración: {e}").into());
+                s.ui().set_error(tf("No se pudo guardar la configuración: {}", &[&e.to_string()]).into());
             }
         });
     });
@@ -2624,7 +2674,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let acc = s.cfg.account(&id).cloned();
                 if let Some(acc) = acc {
                     ui.set_form_busy(true);
-                    ui.set_form_error("Autoriza la cuenta en el navegador que se acaba de abrir".into());
+                    ui.set_form_error(t("Autoriza la cuenta en el navegador que se acaba de abrir").into());
                     s.start_worker(acc);
                     s.send_to(&id, Cmd::Authorize);
                 }

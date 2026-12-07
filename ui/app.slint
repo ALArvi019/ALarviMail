@@ -107,7 +107,7 @@ component NavRow inherits Rectangle {
     callback clicked;
     height: 32px;
     accessible-role: button;
-    accessible-label: root.item.count > 0 ? root.item.label + ", " + root.item.count + " sin leer" : root.item.label;
+    accessible-label: root.item.count > 0 ? root.item.label + ", " + root.item.count + @tr(" sin leer") : root.item.label;
     accessible-action-default => {
         root.clicked();
     }
@@ -158,7 +158,7 @@ component MessageRow inherits Rectangle {
     callback star;
     height: compact ? 52px : 76px;
     accessible-role: list-item;
-    accessible-label: (m.unread ? "Sin leer. " : "") + m.from + ". " + m.subject + ". " + m.date;
+    accessible-label: (m.unread ? @tr("Sin leer. ") : "") + m.from + ". " + m.subject + ". " + m.date;
     accessible-item-selected: root.selected || m.checked;
     accessible-action-default => {
         root.clicked(false, false);
@@ -229,7 +229,7 @@ component MessageRow inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 Text {
-                    text: m.subject == "" ? "(sin asunto)" : m.subject;
+                    text: m.subject == "" ? @tr("(sin asunto)") : m.subject;
                     overflow: elide;
                     color: Theme.text;
                     font-weight: m.unread ? 700 : 400;
@@ -354,7 +354,7 @@ component SyncDot inherits Rectangle {
     ta := TouchArea {
         changed has-hover => {
             if (self.has-hover && root.detail != "") {
-                Tip.text = root.state == 2 ? "Sincronizando…\n" + root.detail : root.detail;
+                Tip.text = root.state == 2 ? @tr("Sincronizando…") + "\n" + root.detail : root.detail;
                 Tip.cx = root.absolute-position.x + root.width / 2;
                 Tip.top = root.absolute-position.y;
                 Tip.bottom = root.absolute-position.y + root.height;
@@ -368,7 +368,7 @@ component SyncDot inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "ALarviMail";
+    title: @tr("ALarviMail");
     icon: @image-url("icon.png");
     // Sin barra del sistema: los botones de ventana van en la barra de búsqueda.
     no-frame: true;
@@ -466,6 +466,8 @@ export component AppWindow inherits Window {
     callback open-in-thread(int);
     // Escala en porcentaje; 0 es la del sistema.
     in property <int> scale-pct;
+    in property <string> language: "system";
+    callback set-language(string);
     in property <bool> tray-on;
     callback set-tray(bool);
     callback set-scale(int);
@@ -670,7 +672,7 @@ export component AppWindow inherits Window {
                         tint: Theme.accent;
                     }
                     Text {
-                        text: "ALarviMail";
+                        text: @tr("ALarviMail");
                         font-size: 21px;
                         color: Theme.text;
                         vertical-alignment: center;
@@ -698,7 +700,7 @@ export component AppWindow inherits Window {
                                     tint: Theme.on-compose;
                                 }
                                 Text {
-                                    text: "Redactar";
+                                    text: @tr("Redactar");
                                     color: Theme.on-compose;
                                     font-weight: 600;
                                     vertical-alignment: center;
@@ -717,7 +719,7 @@ export component AppWindow inherits Window {
                     spacing: 2px;
                     padding-bottom: 6px;
                     NavRow {
-                        item: { key: "", label: "Todas las cuentas", icon: Icons.all, count: 0 };
+                        item: { key: "", label: @tr("Todas las cuentas"), icon: Icons.all, count: 0 };
                         active: root.current-account == "";
                         clicked => {
                             root.select-account("");
@@ -772,7 +774,7 @@ export component AppWindow inherits Window {
                                 padding-left: 14px;
                                 height: 34px;
                                 Text {
-                                    text: "Etiquetas";
+                                    text: @tr("Etiquetas");
                                     vertical-alignment: center;
                                     font-size: 15px;
                                     color: Theme.text;
@@ -803,7 +805,7 @@ export component AppWindow inherits Window {
                             size: 18px;
                         }
                         Text {
-                            text: "Bandeja de salida";
+                            text: @tr("Bandeja de salida");
                             color: Theme.text;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
@@ -829,7 +831,7 @@ export component AppWindow inherits Window {
                     padding-left: 6px;
                     IconButton {
                         icon: Theme.dark ? Icons.sun : Icons.moon;
-                        tooltip: Theme.dark ? "Tema claro" : "Tema oscuro";
+                        tooltip: Theme.dark ? @tr("Tema claro") : @tr("Tema oscuro");
                         tooltip-above: true;
                         clicked => {
                             root.set-theme(Theme.dark ? "light" : "dark");
@@ -837,7 +839,7 @@ export component AppWindow inherits Window {
                     }
                     IconButton {
                         icon: Icons.tune;
-                        tooltip: "Ajustes";
+                        tooltip: @tr("Ajustes");
                         tooltip-above: true;
                         clicked => {
                             root.settings-open = true;
@@ -845,7 +847,7 @@ export component AppWindow inherits Window {
                     }
                     IconButton {
                         icon: Icons.add;
-                        tooltip: "Añadir cuenta";
+                        tooltip: @tr("Añadir cuenta");
                         tooltip-above: true;
                         clicked => {
                             root.new-account();
@@ -908,7 +910,7 @@ export component AppWindow inherits Window {
                             if root.search-text != "": IconButton {
                                 y: (parent.height - self.height) / 2;
                                 icon: Icons.close;
-                                tooltip: "Borrar búsqueda";
+                                tooltip: @tr("Borrar búsqueda");
                                 clicked => {
                                     root.search-text = "";
                                     root.search-edited("");
@@ -917,7 +919,7 @@ export component AppWindow inherits Window {
                         }
                         if search-input.text == "": Text {
                             x: 54px;
-                            text: "Buscar correo";
+                            text: @tr("Buscar correo");
                             color: Theme.text-3;
                             font-size: 15px;
                             height: parent.height;
@@ -926,7 +928,7 @@ export component AppWindow inherits Window {
                     }
                     Chip {
                         y: (parent.height - self.height) / 2;
-                        text: "No leídos";
+                        text: @tr("No leídos");
                         icon: Icons.filter;
                         active: root.unread-only;
                         clicked => {
@@ -937,7 +939,7 @@ export component AppWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         icon: Icons.tune;
                         tint: root.show-filters ? Theme.accent : Theme.text-2;
-                        tooltip: "Filtros de búsqueda";
+                        tooltip: @tr("Filtros de búsqueda");
                         clicked => {
                             root.show-filters = !root.show-filters;
                         }
@@ -945,7 +947,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         y: (parent.height - self.height) / 2;
                         icon: Icons.refresh;
-                        tooltip: "Comprobar correo";
+                        tooltip: @tr("Comprobar correo");
                         clicked => {
                             root.refresh();
                         }
@@ -1010,7 +1012,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     Text {
-                        text: "También a mano: from: to: subject: has:attachment is:unread is:starred in:sent after:2026/01/31 newer_than:7d -palabra";
+                        text: @tr("También a mano: from: to: subject: has:attachment is:unread is:starred in:sent after:2026/01/31 newer_than:7d -palabra");
                         color: Theme.text-3;
                         font-size: 11px;
                         vertical-alignment: center;
@@ -1053,7 +1055,7 @@ export component AppWindow inherits Window {
                                 padding-left: 16px;
                                 padding-right: 12px;
                                 Text {
-                                    text: root.checked-count > 0 ? (root.checked-count == 1 ? "1 seleccionado" : root.checked-count + " seleccionados") : root.list-title;
+                                    text: root.checked-count > 0 ? (root.checked-count == 1 ? @tr("1 seleccionado") : root.checked-count + @tr(" seleccionados")) : root.list-title;
                                     color: Theme.text;
                                     font-size: 15px;
                                     font-weight: 600;
@@ -1067,7 +1069,7 @@ export component AppWindow inherits Window {
                                         y: 4px;
                                         icon: Icons.archive;
                                         icon-size: 18px;
-                                        tooltip: "Archivar";
+                                        tooltip: @tr("Archivar");
                                         clicked => {
                                             root.bulk("archive");
                                         }
@@ -1076,7 +1078,7 @@ export component AppWindow inherits Window {
                                         y: 4px;
                                         icon: Icons.delete;
                                         icon-size: 18px;
-                                        tooltip: "Eliminar";
+                                        tooltip: @tr("Eliminar");
                                         clicked => {
                                             root.bulk("trash");
                                         }
@@ -1085,7 +1087,7 @@ export component AppWindow inherits Window {
                                         y: 4px;
                                         icon: Icons.mark-read;
                                         icon-size: 18px;
-                                        tooltip: "Marcar como leído";
+                                        tooltip: @tr("Marcar como leído");
                                         clicked => {
                                             root.bulk("read");
                                         }
@@ -1094,7 +1096,7 @@ export component AppWindow inherits Window {
                                         y: 4px;
                                         icon: Icons.mail;
                                         icon-size: 18px;
-                                        tooltip: "Marcar como no leído";
+                                        tooltip: @tr("Marcar como no leído");
                                         clicked => {
                                             root.bulk("unread");
                                         }
@@ -1103,14 +1105,14 @@ export component AppWindow inherits Window {
                                         y: 4px;
                                         icon: Icons.close;
                                         icon-size: 18px;
-                                        tooltip: "Quitar selección";
+                                        tooltip: @tr("Quitar selección");
                                         clicked => {
                                             root.bulk("clear");
                                         }
                                     }
                                 }
                                 if root.searching-server: Text {
-                                    text: "buscando…";
+                                    text: @tr("buscando…");
                                     color: Theme.text-2;
                                     font-size: 12px;
                                     vertical-alignment: center;
@@ -1125,7 +1127,7 @@ export component AppWindow inherits Window {
                                 spacing: 16px;
                                 padding: 30px;
                                 Text {
-                                    text: "Todavía no hay ninguna cuenta";
+                                    text: @tr("Todavía no hay ninguna cuenta");
                                     color: Theme.text;
                                     font-size: 17px;
                                     horizontal-alignment: center;
@@ -1133,7 +1135,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: center;
                                     Pill {
-                                        text: "Añadir cuenta";
+                                        text: @tr("Añadir cuenta");
                                         icon: Icons.add;
                                         primary: true;
                                         clicked => {
@@ -1146,7 +1148,7 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 padding: 30px;
                                 Text {
-                                    text: root.search-text != "" ? "Sin resultados" : (root.unread-only ? "No hay correos sin leer" : "No hay correos aquí");
+                                    text: root.search-text != "" ? @tr("Sin resultados") : (root.unread-only ? @tr("No hay correos sin leer") : @tr("No hay correos aquí"));
                                     color: Theme.text-2;
                                     horizontal-alignment: center;
                                 }
@@ -1173,7 +1175,7 @@ export component AppWindow inherits Window {
                                             alignment: center;
                                             padding: 8px;
                                             Pill {
-                                                text: "Cargar más";
+                                                text: @tr("Cargar más");
                                                 clicked => {
                                                     root.load-more();
                                                 }
@@ -1206,12 +1208,12 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: "Elige un correo para leerlo";
+                                text: @tr("Elige un correo para leerlo");
                                 color: Theme.text-3;
                                 horizontal-alignment: center;
                             }
                             Text {
-                                text: "j/k para moverte, c para redactar, / para buscar";
+                                text: @tr("j/k para moverte, c para redactar, / para buscar");
                                 color: Theme.text-3;
                                 font-size: 12px;
                                 horizontal-alignment: center;
@@ -1227,7 +1229,7 @@ export component AppWindow inherits Window {
                                 if !root.pane: IconButton {
                                     y: 6px;
                                     icon: Icons.back;
-                                    tooltip: "Volver a la lista (Esc)";
+                                    tooltip: @tr("Volver a la lista (Esc)");
                                     clicked => {
                                         root.close-reading();
                                     }
@@ -1235,7 +1237,7 @@ export component AppWindow inherits Window {
                                 if !root.r-in-inbox: IconButton {
                                     y: 6px;
                                     icon: Icons.inbox;
-                                    tooltip: "Mover a Recibidos";
+                                    tooltip: @tr("Mover a Recibidos");
                                     clicked => {
                                         root.move-inbox();
                                     }
@@ -1243,7 +1245,7 @@ export component AppWindow inherits Window {
                                 if root.r-in-inbox: IconButton {
                                     y: 6px;
                                     icon: Icons.archive;
-                                    tooltip: "Archivar (e)";
+                                    tooltip: @tr("Archivar (e)");
                                     clicked => {
                                         root.archive();
                                     }
@@ -1251,7 +1253,7 @@ export component AppWindow inherits Window {
                                 IconButton {
                                     y: 6px;
                                     icon: Icons.spam;
-                                    tooltip: "Spam (!)";
+                                    tooltip: @tr("Spam (!)");
                                     clicked => {
                                         root.spam();
                                     }
@@ -1259,7 +1261,7 @@ export component AppWindow inherits Window {
                                 IconButton {
                                     y: 6px;
                                     icon: Icons.delete;
-                                    tooltip: root.r-in-trash ? "Eliminar para siempre" : "Eliminar (#)";
+                                    tooltip: root.r-in-trash ? @tr("Eliminar para siempre") : @tr("Eliminar (#)");
                                     clicked => {
                                         root.delete();
                                     }
@@ -1270,7 +1272,7 @@ export component AppWindow inherits Window {
                                 IconButton {
                                     y: 6px;
                                     icon: Icons.mail;
-                                    tooltip: "Marcar como no leído (u)";
+                                    tooltip: @tr("Marcar como no leído (u)");
                                     clicked => {
                                         root.mark-unread();
                                     }
@@ -1279,7 +1281,7 @@ export component AppWindow inherits Window {
                                     y: 6px;
                                     icon: root.r-starred ? Icons.star : Icons.star-border;
                                     tint: root.r-starred ? Theme.star : Theme.text-2;
-                                    tooltip: "Destacar (s)";
+                                    tooltip: @tr("Destacar (s)");
                                     clicked => {
                                         root.star-current();
                                     }
@@ -1291,7 +1293,7 @@ export component AppWindow inherits Window {
                                     y: 6px;
                                     icon: Icons.translate;
                                     tint: root.r-translated ? Theme.accent : Theme.text-2;
-                                    tooltip: root.r-translated ? "Ver original" : "Traducir";
+                                    tooltip: root.r-translated ? @tr("Ver original") : @tr("Traducir");
                                     enabled: !root.r-translating && !root.r-loading;
                                     clicked => {
                                         root.translate();
@@ -1300,7 +1302,7 @@ export component AppWindow inherits Window {
                                 if root.r-is-gmail: IconButton {
                                     y: 6px;
                                     icon: Icons.label;
-                                    tooltip: "Etiquetas";
+                                    tooltip: @tr("Etiquetas");
                                     clicked => {
                                         root.open-labels();
                                     }
@@ -1327,7 +1329,7 @@ export component AppWindow inherits Window {
                                     padding-top: 18px;
                                     spacing: 16px;
                                     Text {
-                                        text: root.r-subject == "" ? "(sin asunto)" : root.r-subject;
+                                        text: root.r-subject == "" ? @tr("(sin asunto)") : root.r-subject;
                                         font-size: 22px;
                                         color: Theme.text;
                                         wrap: word-wrap;
@@ -1419,7 +1421,7 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                             Text {
-                                                text: "para " + root.r-to + (root.r-cc != "" ? ", cc " + root.r-cc : "");
+                                                text: @tr("para ") + root.r-to + (root.r-cc != "" ? @tr(", cc ") + root.r-cc : "");
                                                 color: Theme.text-2;
                                                 font-size: 12px;
                                                 wrap: word-wrap;
@@ -1427,7 +1429,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if root.r-loading: Text {
-                                        text: "Cargando…";
+                                        text: @tr("Cargando…");
                                         color: Theme.text-2;
                                     }
                                     if root.r-cal-title != "": Rectangle {
@@ -1465,7 +1467,7 @@ export component AppWindow inherits Window {
                                                     wrap: word-wrap;
                                                 }
                                                 if root.r-cal-organizer != "": Text {
-                                                    text: "Organiza " + root.r-cal-organizer;
+                                                    text: @tr("Organiza ") + root.r-cal-organizer;
                                                     color: Theme.text-2;
                                                     font-size: 12px;
                                                 }
@@ -1474,25 +1476,25 @@ export component AppWindow inherits Window {
                                                     spacing: 8px;
                                                     alignment: start;
                                                     Text {
-                                                        text: "Asistirás";
+                                                        text: @tr("Asistirás");
                                                         color: Theme.text-2;
                                                         vertical-alignment: center;
                                                     }
                                                     Pill {
-                                                        text: "Sí";
+                                                        text: @tr("Sí");
                                                         primary: true;
                                                         clicked => {
                                                             root.cal-reply("ACCEPTED");
                                                         }
                                                     }
                                                     Pill {
-                                                        text: "Quizás";
+                                                        text: @tr("Quizás");
                                                         clicked => {
                                                             root.cal-reply("TENTATIVE");
                                                         }
                                                     }
                                                     Pill {
-                                                        text: "No";
+                                                        text: @tr("No");
                                                         clicked => {
                                                             root.cal-reply("DECLINED");
                                                         }
@@ -1507,7 +1509,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if root.r-translated || root.r-translating: Text {
-                                        text: root.r-translating ? "Traduciendo…" : "Traducido. Pulsa el botón de traducir para ver el original.";
+                                        text: root.r-translating ? @tr("Traduciendo…") : @tr("Traducido. Pulsa el botón de traducir para ver el original.");
                                         color: Theme.text-2;
                                         font-size: 12px;
                                         font-italic: true;
@@ -1526,7 +1528,7 @@ export component AppWindow inherits Window {
                                     if root.r-attachments.length > 0: VerticalLayout {
                                         spacing: 8px;
                                         Text {
-                                            text: root.r-attachments.length == 1 ? "1 adjunto" : root.r-attachments.length + " adjuntos";
+                                            text: root.r-attachments.length == 1 ? @tr("1 adjunto") : root.r-attachments.length + @tr(" adjuntos");
                                             color: Theme.text-2;
                                             font-size: 13px;
                                             font-weight: 600;
@@ -1576,7 +1578,7 @@ export component AppWindow inherits Window {
                                     if root.r-image-count > 0 && root.r-images.length == 0: HorizontalLayout {
                                         alignment: start;
                                         Chip {
-                                            text: root.r-images-loading ? "Cargando imágenes…" : "Mostrar imágenes (" + root.r-image-count + ")";
+                                            text: root.r-images-loading ? @tr("Cargando imágenes…") : @tr("Mostrar imágenes (") + root.r-image-count + ")";
                                             icon: Icons.image;
                                             clicked => {
                                                 if (!root.r-images-loading) {
@@ -1602,7 +1604,7 @@ export component AppWindow inherits Window {
                                         HorizontalLayout {
                                             alignment: start;
                                             Chip {
-                                                text: (root.r-show-links ? "Ocultar enlaces" : "Enlaces") + " (" + root.r-links.length + ")";
+                                                text: (root.r-show-links ? @tr("Ocultar enlaces") : @tr("Enlaces")) + " (" + root.r-links.length + ")";
                                                 icon: Icons.link;
                                                 active: root.r-show-links;
                                                 clicked => {
@@ -1639,7 +1641,7 @@ export component AppWindow inherits Window {
                                         alignment: start;
                                         padding-top: 8px;
                                         Pill {
-                                            text: "Editar borrador";
+                                            text: @tr("Editar borrador");
                                             icon: Icons.edit;
                                             primary: true;
                                             clicked => {
@@ -1652,21 +1654,21 @@ export component AppWindow inherits Window {
                                         alignment: start;
                                         padding-top: 8px;
                                         Pill {
-                                            text: "Responder";
+                                            text: @tr("Responder");
                                             icon: Icons.reply;
                                             clicked => {
                                                 root.reply();
                                             }
                                         }
                                         Pill {
-                                            text: "Responder a todos";
+                                            text: @tr("Responder a todos");
                                             icon: Icons.reply-all;
                                             clicked => {
                                                 root.reply-all();
                                             }
                                         }
                                         Pill {
-                                            text: "Reenviar";
+                                            text: @tr("Reenviar");
                                             icon: Icons.forward;
                                             clicked => {
                                                 root.forward();
@@ -1685,12 +1687,12 @@ export component AppWindow inherits Window {
     // Ventana de redactar, flotante abajo a la derecha como en Gmail
     // Ajustes
     if root.settings-open: Dialog {
-        title: "Ajustes";
+        title: @tr("Ajustes");
         close => {
             root.settings-open = false;
         }
         Text {
-            text: "Tema";
+            text: @tr("Tema");
             color: Theme.text-2;
             font-size: 13px;
         }
@@ -1698,14 +1700,14 @@ export component AppWindow inherits Window {
             spacing: 8px;
             alignment: start;
             Chip {
-                text: "Sistema";
+                text: @tr("Sistema");
                 active: root.theme-mode == "system";
                 clicked => {
                     root.set-theme("system");
                 }
             }
             Chip {
-                text: "Claro";
+                text: @tr("Claro");
                 icon: Icons.sun;
                 active: root.theme-mode == "light";
                 clicked => {
@@ -1713,7 +1715,7 @@ export component AppWindow inherits Window {
                 }
             }
             Chip {
-                text: "Oscuro";
+                text: @tr("Oscuro");
                 icon: Icons.moon;
                 active: root.theme-mode == "dark";
                 clicked => {
@@ -1722,7 +1724,7 @@ export component AppWindow inherits Window {
             }
         }
         Text {
-            text: "Espera antes de enviar, para poder cancelar";
+            text: @tr("Espera antes de enviar, para poder cancelar");
             color: Theme.text-2;
             font-size: 13px;
         }
@@ -1730,7 +1732,7 @@ export component AppWindow inherits Window {
             spacing: 8px;
             alignment: start;
             for secs in [0, 5, 10, 15, 30]: Chip {
-                text: secs == 0 ? "Sin espera" : secs + " s";
+                text: secs == 0 ? @tr("Sin espera") : secs + @tr(" s");
                 active: root.send-delay == secs;
                 clicked => {
                     root.set-send-delay(secs);
@@ -1738,7 +1740,7 @@ export component AppWindow inherits Window {
             }
         }
         Text {
-            text: "Lista";
+            text: @tr("Lista");
             color: Theme.text-2;
             font-size: 13px;
         }
@@ -1746,28 +1748,28 @@ export component AppWindow inherits Window {
             spacing: 8px;
             alignment: start;
             Chip {
-                text: "Con panel de lectura";
+                text: @tr("Con panel de lectura");
                 active: root.pane;
                 clicked => {
                     root.set-layout(true, root.compact);
                 }
             }
             Chip {
-                text: "Solo lista";
+                text: @tr("Solo lista");
                 active: !root.pane;
                 clicked => {
                     root.set-layout(false, root.compact);
                 }
             }
             Chip {
-                text: "Compacta";
+                text: @tr("Compacta");
                 active: root.compact;
                 clicked => {
                     root.set-layout(root.pane, !root.compact);
                 }
             }
             Chip {
-                text: "Conversaciones";
+                text: @tr("Conversaciones");
                 active: root.conversations;
                 clicked => {
                     root.set-conversations(!root.conversations);
@@ -1775,7 +1777,37 @@ export component AppWindow inherits Window {
             }
         }
         Text {
-            text: "Tamaño de la interfaz (se aplica al volver a abrir)";
+            text: @tr("Idioma (se aplica del todo al volver a abrir)");
+            color: Theme.text-2;
+            font-size: 13px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Chip {
+                text: @tr("Sistema");
+                active: root.language == "system";
+                clicked => {
+                    root.set-language("system");
+                }
+            }
+            Chip {
+                text: "Español";
+                active: root.language == "es";
+                clicked => {
+                    root.set-language("es");
+                }
+            }
+            Chip {
+                text: "English";
+                active: root.language == "en";
+                clicked => {
+                    root.set-language("en");
+                }
+            }
+        }
+        Text {
+            text: @tr("Tamaño de la interfaz (se aplica al volver a abrir)");
             color: Theme.text-2;
             font-size: 13px;
         }
@@ -1783,7 +1815,7 @@ export component AppWindow inherits Window {
             spacing: 8px;
             alignment: start;
             for pct in [0, 100, 115, 125, 150]: Chip {
-                text: pct == 0 ? "Sistema" : pct + " %";
+                text: pct == 0 ? @tr("Sistema") : pct + " %";
                 active: root.scale-pct == pct;
                 clicked => {
                     root.set-scale(pct);
@@ -1791,21 +1823,21 @@ export component AppWindow inherits Window {
             }
         }
         Switch {
-            text: "Icono en la bandeja del sistema (al cerrar, sigue en segundo plano)";
+            text: @tr("Icono en la bandeja del sistema (al cerrar, sigue en segundo plano)");
             checked: root.tray-on;
             toggled => {
                 root.set-tray(self.checked);
             }
         }
         Switch {
-            text: "Avisar de correo nuevo";
+            text: @tr("Avisar de correo nuevo");
             checked <=> root.notifications;
             toggled => {
                 root.set-notifications(self.checked);
             }
         }
         Text {
-            text: "Cuentas";
+            text: @tr("Cuentas");
             color: Theme.text-2;
             font-size: 13px;
         }
@@ -1848,7 +1880,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             alignment: start;
             Pill {
-                text: "Añadir cuenta";
+                text: @tr("Añadir cuenta");
                 icon: Icons.add;
                 clicked => {
                     root.settings-open = false;
@@ -1857,7 +1889,7 @@ export component AppWindow inherits Window {
             }
         }
         Text {
-            text: "Listas de destinatarios";
+            text: @tr("Listas de destinatarios");
             color: Theme.text-2;
             font-size: 13px;
         }
@@ -1898,7 +1930,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             alignment: start;
             Pill {
-                text: "Añadir lista";
+                text: @tr("Añadir lista");
                 icon: Icons.add;
                 clicked => {
                     root.settings-open = false;
@@ -1907,7 +1939,7 @@ export component AppWindow inherits Window {
             }
         }
         if root.ai-available: Text {
-            text: "Indicaciones para la IA al redactar y revisar";
+            text: @tr("Indicaciones para la IA al redactar y revisar");
             color: Theme.text-2;
             font-size: 13px;
         }
@@ -1920,7 +1952,7 @@ export component AppWindow inherits Window {
         if root.ai-available: HorizontalLayout {
             alignment: start;
             Pill {
-                text: "Guardar indicaciones";
+                text: @tr("Guardar indicaciones");
                 clicked => {
                     root.save-ai-style(root.ai-style);
                 }
@@ -1930,7 +1962,7 @@ export component AppWindow inherits Window {
 
     // Confirmación de borrado definitivo
     if root.confirm-open: Dialog {
-        title: "Eliminar para siempre";
+        title: @tr("Eliminar para siempre");
         panel-width: 440px;
         close => {
             root.confirm-open = false;
@@ -1945,14 +1977,14 @@ export component AppWindow inherits Window {
             spacing: 8px;
             alignment: end;
             Pill {
-                text: "Cancelar";
+                text: @tr("Cancelar");
                 clicked => {
                     root.confirm-open = false;
                     keys.focus();
                 }
             }
             Pill {
-                text: "Eliminar";
+                text: @tr("Eliminar");
                 icon: Icons.delete;
                 primary: true;
                 clicked => {
@@ -1966,14 +1998,14 @@ export component AppWindow inherits Window {
 
     // Bandeja de salida
     if root.outbox-open: Dialog {
-        title: "Bandeja de salida";
+        title: @tr("Bandeja de salida");
         panel-width: 560px;
         close => {
             root.outbox-open = false;
             keys.focus();
         }
         if root.outbox.length == 0: Text {
-            text: "No queda nada por enviar.";
+            text: @tr("No queda nada por enviar.");
             color: Theme.text-2;
         }
         for o in root.outbox: Rectangle {
@@ -1987,13 +2019,13 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     spacing: 2px;
                     Text {
-                        text: o.subject == "" ? "(sin asunto)" : o.subject;
+                        text: o.subject == "" ? @tr("(sin asunto)") : o.subject;
                         color: Theme.text;
                         font-weight: 600;
                         overflow: elide;
                     }
                     Text {
-                        text: "Para " + o.to;
+                        text: @tr("Para ") + o.to;
                         color: Theme.text-2;
                         font-size: 12px;
                         overflow: elide;
@@ -2013,7 +2045,7 @@ export component AppWindow inherits Window {
                 IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: Icons.send;
-                    tooltip: "Enviar ahora";
+                    tooltip: @tr("Enviar ahora");
                     clicked => {
                         root.outbox-send-now(o.id);
                     }
@@ -2021,7 +2053,7 @@ export component AppWindow inherits Window {
                 IconButton {
                     y: (parent.height - self.height) / 2;
                     icon: Icons.edit;
-                    tooltip: "Cancelar el envío y editarlo";
+                    tooltip: @tr("Cancelar el envío y editarlo");
                     clicked => {
                         root.outbox-cancel(o.id);
                     }
@@ -2032,18 +2064,18 @@ export component AppWindow inherits Window {
 
     // Etiquetas de Gmail
     if root.labels-open: Dialog {
-        title: "Etiquetas";
+        title: @tr("Etiquetas");
         panel-width: 440px;
         close => {
             root.labels-open = false;
             keys.focus();
         }
         if root.labels-loading: Text {
-            text: "Consultando las etiquetas…";
+            text: @tr("Consultando las etiquetas…");
             color: Theme.text-2;
         }
         if !root.labels-loading && root.labels.length == 0: Text {
-            text: "Esta cuenta no tiene etiquetas propias. Se crean en Gmail.";
+            text: @tr("Esta cuenta no tiene etiquetas propias. Se crean en Gmail.");
             color: Theme.text-2;
             wrap: word-wrap;
         }
@@ -2088,28 +2120,28 @@ export component AppWindow inherits Window {
 
     // Ayuda de atajos
     if root.help-open: Dialog {
-        title: "Atajos de teclado";
+        title: @tr("Atajos de teclado");
         panel-width: 520px;
         close => {
             root.help-open = false;
             keys.focus();
         }
         for row in [
-            { k: "j  k  o flechas", d: "Siguiente o anterior" },
-            { k: "c", d: "Redactar" },
-            { k: "/", d: "Buscar" },
-            { k: "r", d: "Responder" },
-            { k: "a", d: "Responder a todos" },
-            { k: "f", d: "Reenviar" },
-            { k: "e", d: "Archivar" },
-            { k: "#  o  Supr", d: "Eliminar" },
-            { k: "s", d: "Destacar" },
-            { k: "u", d: "Marcar como no leído" },
-            { k: "!", d: "Spam" },
-            { k: "Ctrl + clic", d: "Marcar o desmarcar un correo" },
-            { k: "Mayús + clic", d: "Marcar un tramo de correos" },
-            { k: "Esc", d: "Cerrar, quitar la selección o limpiar la búsqueda" },
-            { k: "?", d: "Esta ayuda" },
+            { k: @tr("j  k  o flechas"), d: @tr("Siguiente o anterior") },
+            { k: @tr("c"), d: @tr("Redactar") },
+            { k: "/", d: @tr("Buscar") },
+            { k: @tr("r"), d: @tr("Responder") },
+            { k: @tr("a"), d: @tr("Responder a todos") },
+            { k: @tr("f"), d: @tr("Reenviar") },
+            { k: @tr("e"), d: @tr("Archivar") },
+            { k: @tr("#  o  Supr"), d: @tr("Eliminar") },
+            { k: @tr("s"), d: @tr("Destacar") },
+            { k: @tr("u"), d: @tr("Marcar como no leído") },
+            { k: "!", d: @tr("Spam") },
+            { k: @tr("Ctrl + clic"), d: @tr("Marcar o desmarcar un correo") },
+            { k: @tr("Mayús + clic"), d: @tr("Marcar un tramo de correos") },
+            { k: @tr("Esc"), d: @tr("Cerrar, quitar la selección o limpiar la búsqueda") },
+            { k: "?", d: @tr("Esta ayuda") },
         ]: HorizontalLayout {
             height: 26px;
             spacing: 16px;
@@ -2140,28 +2172,28 @@ export component AppWindow inherits Window {
 
     // Alta y edición de listas de destinatarios
     if root.list-open: Dialog {
-        title: root.list-form.index < 0 ? "Lista nueva" : "Editar lista";
+        title: root.list-form.index < 0 ? @tr("Lista nueva") : @tr("Editar lista");
         close => {
             root.list-open = false;
         }
         Field {
-            label: "Nombre";
-            placeholder: "Por ejemplo: Cliente Acme";
+            label: @tr("Nombre");
+            placeholder: @tr("Por ejemplo: Cliente Acme");
             text: root.list-form.name;
             edited(t) => {
                 root.list-form.name = t;
             }
         }
         Field {
-            label: "Para (separadas por comas)";
-            placeholder: "ana@example.com, Luis <luis@example.com>";
+            label: @tr("Para (separadas por comas)");
+            placeholder: @tr("ana@example.com, Luis <luis@example.com>");
             text: root.list-form.to;
             edited(t) => {
                 root.list-form.to = t;
             }
         }
         Field {
-            label: "Cc (opcional)";
+            label: @tr("Cc (opcional)");
             text: root.list-form.cc;
             edited(t) => {
                 root.list-form.cc = t;
@@ -2171,7 +2203,7 @@ export component AppWindow inherits Window {
             spacing: 8px;
             alignment: start;
             Pill {
-                text: "Guardar";
+                text: @tr("Guardar");
                 primary: true;
                 enabled: root.list-form.name != "" && (root.list-form.to != "" || root.list-form.cc != "");
                 clicked => {
@@ -2179,7 +2211,7 @@ export component AppWindow inherits Window {
                 }
             }
             if root.list-form.index >= 0: Pill {
-                text: "Eliminar";
+                text: @tr("Eliminar");
                 icon: Icons.delete;
                 clicked => {
                     root.list-remove();
@@ -2190,7 +2222,7 @@ export component AppWindow inherits Window {
 
     // Alta y edición de cuentas
     if root.account-open: Dialog {
-        title: root.form.id == "" ? "Añadir cuenta" : "Editar cuenta";
+        title: root.form.id == "" ? @tr("Añadir cuenta") : @tr("Editar cuenta");
         panel-width: 620px;
         close => {
             root.account-open = false;
@@ -2203,11 +2235,11 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 12px;
                     Field {
-                        label: "Nombre que verán al recibir";
+                        label: @tr("Nombre que verán al recibir");
                         text <=> root.form.name;
                     }
                     Field {
-                        label: "Correo";
+                        label: @tr("Correo");
                         text <=> root.form.email;
                         edited(t) => {
                             root.account-email-edited(t);
@@ -2215,7 +2247,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Text {
-                    text: "Acceso";
+                    text: @tr("Acceso");
                     color: Theme.text-2;
                     font-size: 12px;
                 }
@@ -2223,14 +2255,14 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     alignment: start;
                     Chip {
-                        text: "Contraseña o contraseña de aplicación";
+                        text: @tr("Contraseña o contraseña de aplicación");
                         active: !root.form.oauth;
                         clicked => {
                             root.form.oauth = false;
                         }
                     }
                     Chip {
-                        text: "Google (OAuth)";
+                        text: @tr("Google (OAuth)");
                         active: root.form.oauth;
                         clicked => {
                             root.form.oauth = true;
@@ -2238,24 +2270,24 @@ export component AppWindow inherits Window {
                     }
                 }
                 if !root.form.oauth: Field {
-                    label: root.form.id == "" ? "Contraseña" : "Contraseña (vacía para no cambiarla)";
+                    label: root.form.id == "" ? @tr("Contraseña") : @tr("Contraseña (vacía para no cambiarla)");
                     password: true;
                     text <=> root.form.password;
                 }
                 if root.form.oauth: VerticalLayout {
                     spacing: 8px;
                     Text {
-                        text: "Usa un cliente OAuth de tipo «Aplicación de escritorio» creado en tu Google Cloud. El secreto se guarda en el llavero del sistema.";
+                        text: @tr("Usa un cliente OAuth de tipo «Aplicación de escritorio» creado en tu Google Cloud. El secreto se guarda en el llavero del sistema.");
                         color: Theme.text-2;
                         font-size: 12px;
                         wrap: word-wrap;
                     }
                     Field {
-                        label: "ID de cliente";
+                        label: @tr("ID de cliente");
                         text <=> root.form.client-id;
                     }
                     Field {
-                        label: "Secreto de cliente (vacío para no cambiarlo)";
+                        label: @tr("Secreto de cliente (vacío para no cambiarlo)");
                         password: true;
                         text <=> root.form.client-secret;
                     }
@@ -2263,14 +2295,14 @@ export component AppWindow inherits Window {
                         spacing: 10px;
                         alignment: start;
                         Pill {
-                            text: root.form.authorized ? "Volver a autorizar" : "Autorizar con Google";
+                            text: root.form.authorized ? @tr("Volver a autorizar") : @tr("Autorizar con Google");
                             enabled: !root.form-busy;
                             clicked => {
                                 root.account-authorize();
                             }
                         }
                         Text {
-                            text: root.form.authorized ? "Autorizada" : "Sin autorizar";
+                            text: root.form.authorized ? @tr("Autorizada") : @tr("Sin autorizar");
                             color: root.form.authorized ? Theme.accent : Theme.text-2;
                             vertical-alignment: center;
                         }
@@ -2279,12 +2311,12 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 12px;
                     Field {
-                        label: "Servidor IMAP";
+                        label: @tr("Servidor IMAP");
                         text <=> root.form.imap-host;
                         horizontal-stretch: 3;
                     }
                     Field {
-                        label: "Puerto";
+                        label: @tr("Puerto");
                         text <=> root.form.imap-port;
                         horizontal-stretch: 1;
                     }
@@ -2292,12 +2324,12 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 12px;
                     Field {
-                        label: "Servidor SMTP";
+                        label: @tr("Servidor SMTP");
                         text <=> root.form.smtp-host;
                         horizontal-stretch: 3;
                     }
                     Field {
-                        label: "Puerto";
+                        label: @tr("Puerto");
                         text <=> root.form.smtp-port;
                         horizontal-stretch: 1;
                     }
@@ -2306,14 +2338,14 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     alignment: start;
                     Chip {
-                        text: "STARTTLS";
+                        text: @tr("STARTTLS");
                         active: !root.form.smtp-tls;
                         clicked => {
                             root.form.smtp-tls = false;
                         }
                     }
                     Chip {
-                        text: "SSL/TLS";
+                        text: @tr("SSL/TLS");
                         active: root.form.smtp-tls;
                         clicked => {
                             root.form.smtp-tls = true;
@@ -2321,20 +2353,20 @@ export component AppWindow inherits Window {
                     }
                 }
                 Field {
-                    label: "Usuario (si no es el correo)";
+                    label: @tr("Usuario (si no es el correo)");
                     text <=> root.form.username;
                 }
                 Field {
-                    label: "Alias para enviar, separados por comas (en Gmail, los de «Enviar como»)";
-                    placeholder: "Soporte <soporte@example.com>, ventas@example.com";
+                    label: @tr("Alias para enviar, separados por comas (en Gmail, los de «Enviar como»)");
+                    placeholder: @tr("Soporte <soporte@example.com>, ventas@example.com");
                     text <=> root.form.aliases;
                 }
                 Switch {
-                    text: "Guardar copia en Enviados (Gmail ya lo hace solo)";
+                    text: @tr("Guardar copia en Enviados (Gmail ya lo hace solo)");
                     checked <=> root.form.save-sent;
                 }
                 Text {
-                    text: "Firma (HTML)";
+                    text: @tr("Firma (HTML)");
                     color: Theme.text-2;
                     font-size: 12px;
                 }
@@ -2372,7 +2404,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.form.signature == "": Text {
-                            text: "Vista previa";
+                            text: @tr("Vista previa");
                             color: Theme.text-3;
                             font-size: 12px;
                         }
@@ -2388,7 +2420,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             spacing: 10px;
             if root.form.id != "": Pill {
-                text: "Eliminar cuenta";
+                text: @tr("Eliminar cuenta");
                 icon: Icons.delete;
                 clicked => {
                     root.account-remove();
@@ -2398,13 +2430,13 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
             }
             Pill {
-                text: "Cancelar";
+                text: @tr("Cancelar");
                 clicked => {
                     root.account-open = false;
                 }
             }
             Pill {
-                text: "Guardar";
+                text: @tr("Guardar");
                 primary: true;
                 enabled: !root.form-busy;
                 clicked => {

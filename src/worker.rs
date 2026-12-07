@@ -3,6 +3,7 @@
 //! asíncrono: un hilo dormido en un canal apenas ocupa memoria.
 
 use crate::config::{Account, AuthKind, SmtpSecurity};
+use crate::i18n::{f as tf, t};
 use crate::store::{self, FolderState};
 use imap::types::Flag;
 use imap_proto::NameAttribute;
@@ -169,9 +170,9 @@ fn account_secret(acc: &Account) -> Result<String, String> {
     }
     match acc.auth {
         AuthKind::Password => crate::secrets::get(&crate::secrets::password_key(&acc.id))
-            .ok_or_else(|| "Falta la contraseña de la cuenta".to_string()),
+            .ok_or_else(|| t("Falta la contraseña de la cuenta").to_string()),
         AuthKind::OauthGoogle => crate::secrets::get(&crate::secrets::refresh_key(&acc.id))
-            .ok_or_else(|| "La cuenta no está autorizada con Google".to_string()),
+            .ok_or_else(|| t("La cuenta no está autorizada con Google").to_string()),
     }
 }
 
@@ -192,7 +193,7 @@ fn open_session(acc: &Account, client_id: &str, token: &mut crate::oauth::Access
         .next()
         .ok_or("Servidor IMAP sin dirección")?;
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(20))
-        .map_err(|e| format!("Sin conexión con {}: {e}", acc.imap_host))?;
+        .map_err(|e| tf("Sin conexión con {}: {}", &[&acc.imap_host, &e.to_string()]))?;
     tcp.set_read_timeout(Some(Duration::from_secs(90))).ok();
     tcp.set_write_timeout(Some(Duration::from_secs(60))).ok();
     let mut tls_builder = native_tls::TlsConnector::builder();
@@ -211,7 +212,7 @@ fn open_session(acc: &Account, client_id: &str, token: &mut crate::oauth::Access
     match acc.auth {
         AuthKind::Password => {
             let pass = account_secret(acc)?;
-            client.login(&user, &pass).map_err(|(e, _)| format!("Acceso rechazado: {}", imap_err(e)))
+            client.login(&user, &pass).map_err(|(e, _)| tf("Acceso rechazado: {}", &[&imap_err(e)]))
         }
         AuthKind::OauthGoogle => {
             let t = access_token(acc, client_id, token)?;
@@ -337,7 +338,7 @@ impl Worker {
 
     fn connect(&mut self) -> Result<&mut Session, String> {
         if self.session.is_none() {
-            self.status("Conectando…");
+            self.status(t("Conectando…"));
             let id = self.settings.google_client_id.clone();
             let session = open_session(&self.acc, &id, &mut self.token)?;
             self.session = Some(session);
@@ -448,7 +449,7 @@ impl Worker {
         if id.is_empty() || secret.is_empty() {
             return Err("Faltan el ID y el secreto del cliente OAuth de Google".into());
         }
-        self.status("Esperando la autorización en el navegador…");
+        self.status(t("Esperando la autorización en el navegador…"));
         let refresh = crate::oauth::authorize(&id, &secret, &self.acc.email)?;
         crate::secrets::set(&crate::secrets::refresh_key(&self.acc.id), &refresh);
         self.token.invalidate();
@@ -513,7 +514,7 @@ impl Worker {
     fn sync_folder(&mut self, folder: &str, initial: bool) -> Result<(), String> {
         let acc = self.acc.id.clone();
         let display = crate::util::decode_mutf7(folder);
-        self.status(format!("Sincronizando {display}…"));
+        self.status(tf("Sincronizando {}…", &[&display]));
         let mb = self.select(folder)?;
         let uv = mb.uid_validity.unwrap_or(0);
         let mut st = store::folder_state(&self.db, &acc, folder);
@@ -574,7 +575,7 @@ impl Worker {
             let sink = self.sink.clone();
             if fresh.len() == 1 {
                 let id = store::find_id(&self.db, &acc, folder, fresh[0].2);
-                let actions: &[(&str, &str)] = &[("abrir", "Abrir"), ("leido", "Marcar como leído"), ("archivar", "Archivar")];
+                let actions: &[(&str, &str)] = &[("abrir", t("Abrir")), ("leido", t("Marcar como leído")), ("archivar", t("Archivar"))];
                 crate::util::notify_actions(&fresh[0].0, &fresh[0].1, actions, move |action| {
                     if let Some(id) = id {
                         sink(Event::NotificationAction { id, action });
@@ -583,9 +584,9 @@ impl Worker {
             } else {
                 let body = fresh.iter().take(4).map(|(f, s, _)| format!("{f}: {s}")).collect::<Vec<_>>().join("\n");
                 crate::util::notify_actions(
-                    &format!("{} correos nuevos en {}", fresh.len(), self.acc.email),
+                    &tf("{} correos nuevos en {}", &[&fresh.len().to_string(), &self.acc.email]),
                     &body,
-                    &[("abrir", "Abrir ALarviMail")],
+                    &[("abrir", t("Abrir ALarviMail"))],
                     move |action| sink(Event::NotificationAction { id: -1, action }),
                 );
             }
@@ -628,12 +629,12 @@ impl Worker {
         let cached = store::count_cached(&self.db, &acc, folder);
         let exists = mb.exists;
         if cached >= exists {
-            self.status("No hay mensajes más antiguos");
+            self.status(t("No hay mensajes más antiguos"));
             return Ok(());
         }
         let hi = exists - cached;
         let lo = hi.saturating_sub(self.settings.initial_messages.max(50) - 1).max(1);
-        self.status("Cargando mensajes antiguos…");
+        self.status(t("Cargando mensajes antiguos…"));
         let mut top = hi;
         while top >= lo {
             let bottom = top.saturating_sub(CHUNK - 1).max(lo);
@@ -759,7 +760,7 @@ impl Worker {
                 }
                 self.background.push_back(Cmd::SyncFolder(t));
             }
-            None => return Err("Esta cuenta no tiene esa carpeta".into()),
+            None => return Err(t("Esta cuenta no tiene esa carpeta").into()),
         }
         store::delete_id(&self.db, id).map_err(|e| e.to_string())?;
         self.emit(Event::ListChanged);
@@ -768,9 +769,9 @@ impl Worker {
 
     fn save_draft(&mut self, o: &crate::mail::Outgoing, replace: Option<i64>) -> Result<(), String> {
         let acc = self.acc.id.clone();
-        let drafts = store::folder_by_role(&self.db, &acc, "drafts").ok_or("Esta cuenta no tiene carpeta de borradores")?;
+        let drafts = store::folder_by_role(&self.db, &acc, "drafts").ok_or(t("Esta cuenta no tiene carpeta de borradores"))?;
         let bytes = crate::mail::build_draft(o)?;
-        self.status("Guardando borrador…");
+        self.status(t("Guardando borrador…"));
         let s = self.connect()?;
         s.append(&drafts, &bytes).flag(Flag::Draft).flag(Flag::Seen).finish().map_err(imap_err)?;
         if let Some(old) = replace {
@@ -784,7 +785,7 @@ impl Worker {
     fn send(&mut self, o: &crate::mail::Outgoing) -> Result<(), String> {
         use lettre::transport::smtp::authentication::{Credentials, Mechanism};
         use lettre::{SmtpTransport, Transport};
-        self.status("Enviando…");
+        self.status(t("Enviando…"));
         let msg = crate::mail::build(o)?;
         let (secret, mechs) = match self.acc.auth {
             AuthKind::Password => (account_secret(&self.acc)?, vec![Mechanism::Plain, Mechanism::Login]),
@@ -814,7 +815,7 @@ impl Worker {
             .authentication(mechs)
             .timeout(Some(Duration::from_secs(60)))
             .build();
-        mailer.send(&msg).map_err(|e| format!("No se pudo enviar: {e}"))?;
+        mailer.send(&msg).map_err(|e| tf("No se pudo enviar: {}", &[&e.to_string()]))?;
         if self.acc.save_sent_copy {
             if let Some(sent) = store::folder_by_role(&self.db, &self.acc.id, "sent") {
                 let bytes = msg.formatted();
@@ -822,7 +823,7 @@ impl Worker {
                 s.append(&sent, &bytes).flag(Flag::Seen).finish().map_err(imap_err)?;
             }
         }
-        self.status("Mensaje enviado");
+        self.status(t("Mensaje enviado"));
         Ok(())
     }
 
@@ -835,7 +836,7 @@ impl Worker {
             ("INBOX".to_string(), format!("TEXT {}", quote(query)))
         };
         let criteria = if query.is_ascii() { criteria } else { format!("CHARSET UTF-8 {criteria}") };
-        self.status("Buscando en el servidor…");
+        self.status(t("Buscando en el servidor…"));
         self.select(&folder)?;
         let s = self.session.as_mut().unwrap();
         let found: HashSet<u32> = s.uid_search(&criteria).map_err(imap_err)?;
@@ -855,12 +856,12 @@ impl Worker {
 
     fn save_attachment(&mut self, id: i64, index: usize, path: &str) -> Result<(), String> {
         let Some(full) = store::get_full(&self.db, id) else { return Ok(()) };
-        self.status("Descargando adjunto…");
+        self.status(t("Descargando adjunto…"));
         let raw = self.fetch_raw(&full.row.folder, full.row.uid)?;
         let bytes = crate::mail::attachment_bytes(&raw, index).ok_or("Adjunto no encontrado")?;
         drop(raw);
         std::fs::write(path, bytes).map_err(|e| format!("No se pudo guardar: {e}"))?;
-        self.status(format!("Guardado en {path}"));
+        self.status(tf("Guardado en {}", &[path]));
         Ok(())
     }
 }

@@ -213,7 +213,9 @@ impl Doc {
         self.para(&p);
         if self.left == 0 {
             self.para("");
-            self.para("\\[Mensaje recortado\\. Ábrelo en el navegador para verlo entero\\.\\]");
+            let mut note = String::new();
+            escape_into(&mut note, crate::i18n::t("[Mensaje recortado. Ábrelo en el navegador para verlo entero.]"));
+            self.para(&note);
             return false;
         }
         true

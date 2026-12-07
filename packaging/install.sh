@@ -21,6 +21,8 @@ icons="$prefix/share/icons/hicolor"
 refresh_caches() {
   command -v update-desktop-database >/dev/null && update-desktop-database "$apps" 2>/dev/null || true
   command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$icons" 2>/dev/null || true
+  # KDE guarda los iconos ya pintados: sin esto seguiría mostrando el anterior.
+  rm -f "$HOME/.cache/icon-cache.kcache"
   command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
   command -v kbuildsycoca5 >/dev/null && kbuildsycoca5 >/dev/null 2>&1 || true
 }

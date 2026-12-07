@@ -52,7 +52,11 @@ pub fn download(url: &str) -> Option<Vec<u8>> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return None;
     }
+    use ureq::tls::{TlsConfig, TlsProvider};
+    // El TLS del sistema (native-tls), el mismo que usa el resto de la app.
+    // Sin esto ureq intenta Rustls, que no está compilado, y aborta.
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
         .timeout_global(Some(std::time::Duration::from_secs(15)))
         .build()
         .into();

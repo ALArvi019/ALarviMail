@@ -103,6 +103,9 @@ pub struct Config {
     /// Indicaciones de estilo que la IA respeta al redactar y revisar.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ai_style: String,
+    /// Idioma de la interfaz: "system", "es" o "en".
+    #[serde(default = "default_language")]
+    pub language: String,
     /// Idioma al que se traduce.
     #[serde(default = "default_translate_to")]
     pub translate_to: String,
@@ -148,6 +151,10 @@ fn default_send_delay() -> u32 {
     15
 }
 
+fn default_language() -> String {
+    "system".into()
+}
+
 fn default_translate_to() -> String {
     "español".into()
 }
@@ -184,6 +191,7 @@ impl Default for Config {
             ai_command: None,
             ai_style: String::new(),
             translate_to: default_translate_to(),
+            language: default_language(),
             recipient_lists: vec![],
             send_delay: default_send_delay(),
             cache_body_mb: default_cache_mb(),

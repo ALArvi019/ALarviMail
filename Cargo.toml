@@ -34,5 +34,6 @@ slint-build = "1.19"
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# Si falla un hilo secundario (descargas, avisos) muere solo ese hilo, no la app.
+panic = "unwind"
 strip = true

@@ -3,8 +3,8 @@
 export component Tray inherits SystemTrayIcon {
     in property <int> unread;
     icon: root.unread > 0 ? @image-url("icon-unread.png") : @image-url("icon.png");
-    title: "ALarviMail";
-    tooltip: root.unread == 0 ? "ALarviMail" : root.unread == 1 ? "ALarviMail: 1 sin leer" : "ALarviMail: " + root.unread + " sin leer";
+    title: @tr("ALarviMail");
+    tooltip: root.unread == 0 ? @tr("ALarviMail") : root.unread == 1 ? @tr("ALarviMail: 1 sin leer") : @tr("ALarviMail: ") + root.unread + @tr(" sin leer");
     callback open();
     callback compose();
     callback refresh();
@@ -14,26 +14,26 @@ export component Tray inherits SystemTrayIcon {
     }
     Menu {
         MenuItem {
-            title: "Abrir ALarviMail";
+            title: @tr("Abrir ALarviMail");
             activated => {
                 root.open();
             }
         }
         MenuItem {
-            title: "Redactar";
+            title: @tr("Redactar");
             activated => {
                 root.compose();
             }
         }
         MenuItem {
-            title: "Comprobar correo";
+            title: @tr("Comprobar correo");
             activated => {
                 root.refresh();
             }
         }
         MenuSeparator { }
         MenuItem {
-            title: "Salir";
+            title: @tr("Salir");
             activated => {
                 root.quit();
             }

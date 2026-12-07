@@ -1,0 +1,548 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid " sin leer"
+msgstr " unread"
+
+msgid "Sin leer. "
+msgstr "Unread. "
+
+msgid "(sin asunto)"
+msgstr "(no subject)"
+
+msgid "ALarviMail"
+msgstr "ALarviMail"
+
+msgid "Redactar"
+msgstr "Compose"
+
+msgid "Etiquetas"
+msgstr "Labels"
+
+msgid "Bandeja de salida"
+msgstr "Outbox"
+
+msgid "Tema claro"
+msgstr "Light theme"
+
+msgid "Tema oscuro"
+msgstr "Dark theme"
+
+msgid "Ajustes"
+msgstr "Settings"
+
+msgid "Añadir cuenta"
+msgstr "Add account"
+
+msgid "Borrar búsqueda"
+msgstr "Clear search"
+
+msgid "Buscar correo"
+msgstr "Search mail"
+
+msgid "No leídos"
+msgstr "Unread"
+
+msgid "Filtros de búsqueda"
+msgstr "Search filters"
+
+msgid "Comprobar correo"
+msgstr "Check mail"
+
+msgid "También a mano: from: to: subject: has:attachment is:unread is:starred in:sent after:2026/01/31 newer_than:7d -palabra"
+msgstr "Also by hand: from: to: subject: has:attachment is:unread is:starred in:sent after:2026/01/31 newer_than:7d -word"
+
+msgid "1 seleccionado"
+msgstr "1 selected"
+
+msgid " seleccionados"
+msgstr " selected"
+
+msgid "Archivar"
+msgstr "Archive"
+
+msgid "Eliminar"
+msgstr "Delete"
+
+msgid "Marcar como leído"
+msgstr "Mark as read"
+
+msgid "Marcar como no leído"
+msgstr "Mark as unread"
+
+msgid "Quitar selección"
+msgstr "Clear selection"
+
+msgid "buscando…"
+msgstr "searching…"
+
+msgid "Todavía no hay ninguna cuenta"
+msgstr "No accounts yet"
+
+msgid "Sin resultados"
+msgstr "No results"
+
+msgid "No hay correos sin leer"
+msgstr "No unread mail"
+
+msgid "No hay correos aquí"
+msgstr "No mail here"
+
+msgid "Cargar más"
+msgstr "Load more"
+
+msgid "Elige un correo para leerlo"
+msgstr "Pick an email to read it"
+
+msgid "j/k para moverte, c para redactar, / para buscar"
+msgstr "j/k to move, c to compose, / to search"
+
+msgid "Volver a la lista (Esc)"
+msgstr "Back to the list (Esc)"
+
+msgid "Mover a Recibidos"
+msgstr "Move to Inbox"
+
+msgid "Archivar (e)"
+msgstr "Archive (e)"
+
+msgid "Spam (!)"
+msgstr "Spam (!)"
+
+msgid "Eliminar para siempre"
+msgstr "Delete forever"
+
+msgid "Eliminar (#)"
+msgstr "Delete (#)"
+
+msgid "Marcar como no leído (u)"
+msgstr "Mark as unread (u)"
+
+msgid "Destacar (s)"
+msgstr "Star (s)"
+
+msgid "Ver original"
+msgstr "Show original"
+
+msgid "Traducir"
+msgstr "Translate"
+
+msgid "para "
+msgstr "to "
+
+msgid ", cc "
+msgstr ", cc "
+
+msgid "Cargando…"
+msgstr "Loading…"
+
+msgid "Organiza "
+msgstr "Organizer: "
+
+msgid "Asistirás"
+msgstr "Going?"
+
+msgid "Sí"
+msgstr "Yes"
+
+msgid "Quizás"
+msgstr "Maybe"
+
+msgid "No"
+msgstr "No"
+
+msgid "Traduciendo…"
+msgstr "Translating…"
+
+msgid "Traducido. Pulsa el botón de traducir para ver el original."
+msgstr "Translated. Press the translate button to see the original."
+
+msgid "1 adjunto"
+msgstr "1 attachment"
+
+msgid " adjuntos"
+msgstr " attachments"
+
+msgid "Cargando imágenes…"
+msgstr "Loading images…"
+
+msgid "Mostrar imágenes ("
+msgstr "Show images ("
+
+msgid "Ocultar enlaces"
+msgstr "Hide links"
+
+msgid "Enlaces"
+msgstr "Links"
+
+msgid "Editar borrador"
+msgstr "Edit draft"
+
+msgid "Responder"
+msgstr "Reply"
+
+msgid "Responder a todos"
+msgstr "Reply all"
+
+msgid "Reenviar"
+msgstr "Forward"
+
+msgid "Tema"
+msgstr "Theme"
+
+msgid "Sistema"
+msgstr "System"
+
+msgid "Claro"
+msgstr "Light"
+
+msgid "Oscuro"
+msgstr "Dark"
+
+msgid "Espera antes de enviar, para poder cancelar"
+msgstr "Delay before sending, so you can cancel"
+
+msgid "Sin espera"
+msgstr "No delay"
+
+msgid " s"
+msgstr " s"
+
+msgid "Lista"
+msgstr "List"
+
+msgid "Con panel de lectura"
+msgstr "With reading pane"
+
+msgid "Solo lista"
+msgstr "List only"
+
+msgid "Compacta"
+msgstr "Compact"
+
+msgid "Conversaciones"
+msgstr "Conversations"
+
+msgid "Tamaño de la interfaz (se aplica al volver a abrir)"
+msgstr "Interface size (applies after reopening)"
+
+msgid "Icono en la bandeja del sistema (al cerrar, sigue en segundo plano)"
+msgstr "System tray icon (keeps running in the background when closed)"
+
+msgid "Avisar de correo nuevo"
+msgstr "Notify about new mail"
+
+msgid "Cuentas"
+msgstr "Accounts"
+
+msgid "Listas de destinatarios"
+msgstr "Recipient lists"
+
+msgid "Añadir lista"
+msgstr "Add list"
+
+msgid "Indicaciones para la IA al redactar y revisar"
+msgstr "Instructions for the AI when writing and reviewing"
+
+msgid "Guardar indicaciones"
+msgstr "Save instructions"
+
+msgid "Cancelar"
+msgstr "Cancel"
+
+msgid "No queda nada por enviar."
+msgstr "Nothing left to send."
+
+msgid "Para "
+msgstr "To "
+
+msgid "Enviar ahora"
+msgstr "Send now"
+
+msgid "Cancelar el envío y editarlo"
+msgstr "Cancel sending and edit it"
+
+msgid "Consultando las etiquetas…"
+msgstr "Fetching labels…"
+
+msgid "Esta cuenta no tiene etiquetas propias. Se crean en Gmail."
+msgstr "This account has no labels of its own. Create them in Gmail."
+
+msgid "Atajos de teclado"
+msgstr "Keyboard shortcuts"
+
+msgid "j  k  o flechas"
+msgstr "j  k  or arrows"
+
+msgid "Siguiente o anterior"
+msgstr "Next or previous"
+
+msgid "c"
+msgstr "c"
+
+msgid "Buscar"
+msgstr "Search"
+
+msgid "r"
+msgstr "r"
+
+msgid "a"
+msgstr "a"
+
+msgid "f"
+msgstr "f"
+
+msgid "e"
+msgstr "e"
+
+msgid "#  o  Supr"
+msgstr "#  or  Del"
+
+msgid "s"
+msgstr "s"
+
+msgid "Destacar"
+msgstr "Star"
+
+msgid "u"
+msgstr "u"
+
+msgid "Spam"
+msgstr "Spam"
+
+msgid "Ctrl + clic"
+msgstr "Ctrl + click"
+
+msgid "Marcar o desmarcar un correo"
+msgstr "Select or deselect an email"
+
+msgid "Mayús + clic"
+msgstr "Shift + click"
+
+msgid "Marcar un tramo de correos"
+msgstr "Select a range of emails"
+
+msgid "Esc"
+msgstr "Esc"
+
+msgid "Cerrar, quitar la selección o limpiar la búsqueda"
+msgstr "Close, clear the selection or the search"
+
+msgid "Esta ayuda"
+msgstr "This help"
+
+msgid "Lista nueva"
+msgstr "New list"
+
+msgid "Editar lista"
+msgstr "Edit list"
+
+msgid "Nombre"
+msgstr "Name"
+
+msgid "Por ejemplo: Cliente Acme"
+msgstr "For example: Acme client"
+
+msgid "Para (separadas por comas)"
+msgstr "To (comma separated)"
+
+msgid "ana@example.com, Luis <luis@example.com>"
+msgstr "ana@example.com, Luis <luis@example.com>"
+
+msgid "Cc (opcional)"
+msgstr "Cc (optional)"
+
+msgid "Guardar"
+msgstr "Save"
+
+msgid "Editar cuenta"
+msgstr "Edit account"
+
+msgid "Nombre que verán al recibir"
+msgstr "Name recipients will see"
+
+msgid "Correo"
+msgstr "Email"
+
+msgid "Acceso"
+msgstr "Sign in"
+
+msgid "Contraseña o contraseña de aplicación"
+msgstr "Password or app password"
+
+msgid "Google (OAuth)"
+msgstr "Google (OAuth)"
+
+msgid "Contraseña"
+msgstr "Password"
+
+msgid "Contraseña (vacía para no cambiarla)"
+msgstr "Password (leave empty to keep it)"
+
+msgid "Usa un cliente OAuth de tipo «Aplicación de escritorio» creado en tu Google Cloud. El secreto se guarda en el llavero del sistema."
+msgstr "Use a \"Desktop app\" OAuth client created in your Google Cloud. The secret is stored in the system keyring."
+
+msgid "ID de cliente"
+msgstr "Client ID"
+
+msgid "Secreto de cliente (vacío para no cambiarlo)"
+msgstr "Client secret (leave empty to keep it)"
+
+msgid "Volver a autorizar"
+msgstr "Authorize again"
+
+msgid "Autorizar con Google"
+msgstr "Authorize with Google"
+
+msgid "Autorizada"
+msgstr "Authorized"
+
+msgid "Sin autorizar"
+msgstr "Not authorized"
+
+msgid "Servidor IMAP"
+msgstr "IMAP server"
+
+msgid "Puerto"
+msgstr "Port"
+
+msgid "Servidor SMTP"
+msgstr "SMTP server"
+
+msgid "STARTTLS"
+msgstr "STARTTLS"
+
+msgid "SSL/TLS"
+msgstr "SSL/TLS"
+
+msgid "Usuario (si no es el correo)"
+msgstr "Username (if not the email)"
+
+msgid "Alias para enviar, separados por comas (en Gmail, los de «Enviar como»)"
+msgstr "Send-as aliases, comma separated (in Gmail, the \"Send mail as\" ones)"
+
+msgid "Soporte <soporte@example.com>, ventas@example.com"
+msgstr "Support <support@example.com>, sales@example.com"
+
+msgid "Guardar copia en Enviados (Gmail ya lo hace solo)"
+msgstr "Save a copy in Sent (Gmail does it already)"
+
+msgid "Firma (HTML)"
+msgstr "Signature (HTML)"
+
+msgid "Vista previa"
+msgstr "Preview"
+
+msgid "Eliminar cuenta"
+msgstr "Remove account"
+
+msgid "De"
+msgstr "From"
+
+msgid "Para"
+msgstr "To"
+
+msgid "Listas"
+msgstr "Lists"
+
+msgid "Cc Cco"
+msgstr "Cc Bcc"
+
+msgid "Añadir los destinatarios de una lista"
+msgstr "Add the recipients of a list"
+
+msgid "Cc"
+msgstr "Cc"
+
+msgid "Cco"
+msgstr "Bcc"
+
+msgid "Asunto"
+msgstr "Subject"
+
+msgid "Enviar"
+msgstr "Send"
+
+msgid "dentro de una hora"
+msgstr "in one hour"
+
+msgid "mañana a las 8:00"
+msgstr "tomorrow at 8:00"
+
+msgid "el lunes a las 8:00"
+msgstr "on Monday at 8:00"
+
+msgid "Di qué quieres escribir. Si ya hay texto, la IA lo usa como borrador."
+msgstr "Say what you want to write. If there is text already, the AI uses it as a draft."
+
+msgid "Por ejemplo: dile que el informe llega el lunes, tono cordial"
+msgstr "For example: tell them the report arrives on Monday, friendly tone"
+
+msgid "Escribiendo…"
+msgstr "Writing…"
+
+msgid "Incluir firma"
+msgstr "Include signature"
+
+msgid "Ocultar"
+msgstr "Hide"
+
+msgid "Ver firma"
+msgstr "Show signature"
+
+msgid "Enviando…"
+msgstr "Sending…"
+
+msgid "Cancelar envío ("
+msgstr "Cancel sending ("
+
+msgid "Adjuntar archivos"
+msgstr "Attach files"
+
+msgid "Programar envío"
+msgstr "Schedule send"
+
+msgid "Redactar con IA"
+msgstr "Write with AI"
+
+msgid "Revisando…"
+msgstr "Reviewing…"
+
+msgid "Revisar ortografía y redacción"
+msgstr "Check spelling and wording"
+
+msgid "Deshacer el cambio de la IA"
+msgstr "Undo the AI change"
+
+msgid "La IA está trabajando…"
+msgstr "The AI is working…"
+
+msgid "Descartar borrador"
+msgstr "Discard draft"
+
+msgid "Suelta para adjuntar"
+msgstr "Drop to attach"
+
+msgid "ALarviMail: 1 sin leer"
+msgstr "ALarviMail: 1 unread"
+
+msgid "ALarviMail: "
+msgstr "ALarviMail: "
+
+msgid "Abrir ALarviMail"
+msgstr "Open ALarviMail"
+
+msgid "Salir"
+msgstr "Quit"
+
+msgid "Sincronizando…"
+msgstr "Syncing…"
+
+msgid "Todas las cuentas"
+msgstr "All accounts"
+
+msgid "Idioma (se aplica del todo al volver a abrir)"
+msgstr "Language (fully applies after reopening)"
