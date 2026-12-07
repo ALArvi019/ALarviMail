@@ -11,18 +11,26 @@ pub fn thread_key(message_id: &str, in_reply_to: &str, refs: &str) -> String {
     first(refs).or_else(|| first(in_reply_to)).or_else(|| first(message_id)).unwrap_or_default()
 }
 
+/// Otra conexión puede haber añadido la columna a la vez: eso no es un error.
+fn add_column(c: &Connection, sql: &str) -> rusqlite::Result<()> {
+    match c.execute_batch(sql) {
+        Err(e) if e.to_string().contains("duplicate column") => Ok(()),
+        r => r,
+    }
+}
+
 /// Añade la columna de conversación a cachés antiguas y la rellena.
 fn migrate_threads(c: &Connection) -> rusqlite::Result<()> {
     let has: bool = c
         .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='thread'")?
         .exists([])?;
     if !has {
-        c.execute_batch("ALTER TABLE messages ADD COLUMN thread TEXT NOT NULL DEFAULT ''")?;
+        add_column(c, "ALTER TABLE messages ADD COLUMN thread TEXT NOT NULL DEFAULT ''")?;
     }
     c.execute_batch("CREATE INDEX IF NOT EXISTS msg_thread ON messages(account, thread)")?;
     let has_cal: bool = c.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='calendar'")?.exists([])?;
     if !has_cal {
-        c.execute_batch("ALTER TABLE messages ADD COLUMN calendar TEXT")?;
+        add_column(c, "ALTER TABLE messages ADD COLUMN calendar TEXT")?;
     }
     let pending: Vec<(i64, String, String, String)> = c
         .prepare("SELECT id, message_id, in_reply_to, refs FROM messages WHERE thread=''")?

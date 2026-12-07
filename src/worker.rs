@@ -950,10 +950,11 @@ mod integracion {
         let sink: EventSink = Arc::new(move |ev| {
             let _ = ev_tx.lock().unwrap().send(ev);
         });
+        // La caché se crea antes de arrancar el hilo, como hace la app.
+        let db = store::open().unwrap();
         let (tx, rx) = channel();
         let settings = Settings { initial_messages: 50, poll: Duration::from_secs(3600), notifications: false, google_client_id: String::new() };
         spawn(acc, settings, rx, tx.clone(), sink);
-        let db = store::open().unwrap();
 
         // Carpetas con su papel (SPECIAL-USE) y el mensaje en la caché.
         tx.send(Cmd::SyncAll).unwrap();
@@ -1001,10 +1002,19 @@ mod integracion {
         assert!(find(&db, "drafts", &draft_subject).is_some(), "el borrador no está en el servidor");
 
         // A la papelera: sale de INBOX y aparece en la papelera.
+        // Se vacía lo pendiente para no confundir avisos anteriores con los del movimiento.
+        while ev_rx.try_recv().is_ok() {}
         tx.send(Cmd::Move { id: row.id, to_role: "trash".into() }).unwrap();
-        wait(&ev_rx, 30, |e| matches!(e, Event::ListChanged).then_some(()));
-        synced(&tx, &ev_rx, "INBOX");
-        assert!(find(&db, "inbox", &subject).is_none(), "sigue en INBOX");
+        let mut gone = false;
+        for _ in 0..20 {
+            synced(&tx, &ev_rx, "INBOX");
+            if find(&db, "inbox", &subject).is_none() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(gone, "sigue en INBOX");
         let trash = store::folder_by_role(&db, "it", "trash").unwrap();
         synced(&tx, &ev_rx, &trash);
         assert!(find(&db, "trash", &subject).is_some(), "no está en la papelera");
