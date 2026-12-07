@@ -420,6 +420,30 @@ impl State {
         }
     }
 
+    /// Chips de filtros, marcados según lo que hay escrito en el buscador.
+    fn refresh_filters(&self) {
+        const CHIPS: [(&str, &str); 8] = [
+            ("Con adjuntos", "has:attachment"),
+            ("Destacados", "is:starred"),
+            ("No leídos", "is:unread"),
+            ("Última semana", "newer_than:7d"),
+            ("Último mes", "newer_than:1m"),
+            ("Enviados", "in:sent"),
+            ("De…", "from:"),
+            ("Para…", "to:"),
+        ];
+        let words: Vec<&str> = self.search.split_whitespace().collect();
+        let items: Vec<FilterChip> = CHIPS
+            .iter()
+            .map(|(label, token)| FilterChip {
+                label: (*label).into(),
+                token: (*token).into(),
+                active: if token.ends_with(':') { words.iter().any(|w| w.starts_with(token)) } else { words.contains(token) },
+            })
+            .collect();
+        self.ui().set_filters(ModelRc::new(VecModel::from(items)));
+    }
+
     /// Pinta en la lista qué filas están marcadas, sin reconstruirla.
     fn sync_checked(&self) {
         for i in 0..self.rows.row_count() {
@@ -1509,6 +1533,7 @@ fn main() -> Result<(), slint::PlatformError> {
     STATE.with(|s| *s.borrow_mut() = Some(state));
     with(|s| {
         s.apply_theme();
+        s.refresh_filters();
         s.refresh_accounts();
         s.refresh_all();
         // --offline: solo la caché, sin conectar (útil para probar la interfaz).
@@ -1568,12 +1593,42 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_navigate(|d| {
         with(|s| s.select_next(d));
     });
+    ui.on_toggle_filter(|token| {
+        with(|s| {
+            let token = token.to_string();
+            let mut parts: Vec<String> = s.search.split_whitespace().map(String::from).collect();
+            let open_ended = token.ends_with(':');
+            if !open_ended && parts.iter().any(|p| *p == token) {
+                parts.retain(|p| *p != token);
+            } else {
+                // Los periodos se excluyen entre sí.
+                if token.starts_with("newer_than:") {
+                    parts.retain(|p| !p.starts_with("newer_than:"));
+                }
+                parts.push(token.clone());
+            }
+            let mut text = parts.join(" ");
+            // Tras «from:» se sigue escribiendo el valor; si no, se deja un espacio.
+            if !open_ended && !text.is_empty() {
+                text.push(' ');
+            }
+            s.search = text.trim().to_string();
+            s.search_seq += 1;
+            s.server_ids.clear();
+            let ui = s.ui();
+            ui.set_search_text(text.into());
+            ui.set_searching_server(false);
+            s.refresh_filters();
+            s.refresh_list();
+        });
+    });
     ui.on_search_edited(|text| {
         with(|s| {
             s.search = text.to_string();
             s.search_seq += 1;
             s.server_ids.clear();
             s.ui().set_searching_server(false);
+            s.refresh_filters();
             s.refresh_list();
         });
     });

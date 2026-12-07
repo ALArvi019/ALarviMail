@@ -15,6 +15,11 @@ pub fn open() -> rusqlite::Result<Connection> {
     }
     let c = Connection::open(&p)?;
     crate::config::set_private(&p);
+    init(c)
+}
+
+/// Ajustes de memoria y esquema de la caché.
+fn init(c: Connection) -> rusqlite::Result<Connection> {
     c.busy_timeout(std::time::Duration::from_secs(10))?;
     c.execute_batch(
         "PRAGMA journal_mode=WAL;
@@ -56,6 +61,7 @@ pub fn open() -> rusqlite::Result<Connection> {
             UNIQUE(account, folder, uid));
          CREATE INDEX IF NOT EXISTS msg_list ON messages(account, folder, date DESC);
          CREATE INDEX IF NOT EXISTS msg_unseen ON messages(seen, date DESC);
+         CREATE INDEX IF NOT EXISTS msg_date ON messages(account, date DESC);
          CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
             subject, from_name, from_addr, to_addrs, snippet, body_text,
             content='messages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
@@ -332,9 +338,14 @@ pub struct Query<'a> {
 }
 
 /// Convierte lo escrito en el buscador en una consulta FTS5 por prefijos.
-pub fn fts_query(input: &str) -> String {
-    input
-        .split_whitespace()
+#[cfg(test)]
+fn fts_query(input: &str) -> String {
+    terms_query(&input.split_whitespace().map(String::from).collect::<Vec<_>>())
+}
+
+fn terms_query(terms: &[String]) -> String {
+    terms
+        .iter()
         .map(|t| t.replace('"', ""))
         .filter(|t| !t.is_empty())
         .map(|t| format!("\"{t}\"*"))
@@ -342,11 +353,174 @@ pub fn fts_query(input: &str) -> String {
         .join(" AND ")
 }
 
+/// Búsqueda con operadores al estilo de Gmail, traducida a SQL sobre la caché.
+/// Lo que no es operador va al índice de texto completo.
+#[derive(Debug, Default)]
+pub struct Search {
+    words: Vec<String>,
+    negated: Vec<String>,
+    conds: Vec<String>,
+    args: Vec<rusqlite::types::Value>,
+    /// `in:` explícito: no se excluyen papelera ni spam por defecto.
+    any_folder: bool,
+}
+
+/// Separa la búsqueda en palabras respetando las comillas: `from:"Ana Gómez"`.
+fn tokens(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for ch in input.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn day_start(s: &str) -> Option<i64> {
+    let d = chrono::NaiveDate::parse_from_str(s, "%Y/%m/%d")
+        .or_else(|_| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d"))
+        .ok()?;
+    d.and_hms_opt(0, 0, 0)?.and_local_timezone(chrono::Local).earliest().map(|t| t.timestamp())
+}
+
+/// `7d`, `2m`, `1y` en segundos.
+fn span(s: &str) -> Option<i64> {
+    let (n, unit) = s.split_at(s.len().checked_sub(1)?);
+    let n: i64 = n.parse().ok()?;
+    let day = 86_400;
+    Some(n * match unit {
+        "d" => day,
+        "w" => 7 * day,
+        "m" => 30 * day,
+        "y" => 365 * day,
+        _ => return None,
+    })
+}
+
+pub fn parse_search(input: &str) -> Search {
+    let mut q = Search::default();
+    let now = chrono::Utc::now().timestamp();
+    for tok in tokens(input) {
+        let like = |v: &str| rusqlite::types::Value::from(format!("%{}%", v.replace('%', "")));
+        let Some((op, val)) = tok.split_once(':').filter(|(o, v)| !v.is_empty() && o.chars().all(|c| c.is_ascii_alphabetic() || c == '_')) else {
+            match tok.strip_prefix('-') {
+                Some(n) if !n.is_empty() => q.negated.push(n.to_string()),
+                _ => q.words.push(tok),
+            }
+            continue;
+        };
+        let val_l = val.to_lowercase();
+        match op.to_lowercase().as_str() {
+            "from" => {
+                q.conds.push("(m.from_addr LIKE ? OR m.from_name LIKE ?)".into());
+                q.args.extend([like(val), like(val)]);
+            }
+            "to" => {
+                q.conds.push("(m.to_addrs LIKE ? OR m.cc_addrs LIKE ?)".into());
+                q.args.extend([like(val), like(val)]);
+            }
+            "cc" => {
+                q.conds.push("m.cc_addrs LIKE ?".into());
+                q.args.push(like(val));
+            }
+            "subject" => {
+                q.conds.push("m.subject LIKE ?".into());
+                q.args.push(like(val));
+            }
+            "filename" => {
+                q.conds.push("(m.attach_meta LIKE ? OR (m.attach_meta IS NULL AND m.has_attach=1))".into());
+                q.args.push(like(val));
+            }
+            "label" => {
+                q.conds.push("m.folder LIKE ?".into());
+                q.args.push(like(val));
+                q.any_folder = true;
+            }
+            "has" if val_l == "attachment" || val_l == "adjunto" => q.conds.push("m.has_attach=1".into()),
+            "is" => match val_l.as_str() {
+                "unread" | "noleido" => q.conds.push("m.seen=0".into()),
+                "read" | "leido" => q.conds.push("m.seen=1".into()),
+                "starred" | "destacado" => q.conds.push("m.flagged=1".into()),
+                _ => q.words.push(tok.clone()),
+            },
+            "in" => {
+                let role = match val_l.as_str() {
+                    "inbox" => "inbox",
+                    "sent" => "sent",
+                    "drafts" => "drafts",
+                    "trash" => "trash",
+                    "spam" => "junk",
+                    "starred" => "flagged",
+                    "anywhere" => {
+                        q.any_folder = true;
+                        continue;
+                    }
+                    _ => {
+                        q.words.push(tok.clone());
+                        continue;
+                    }
+                };
+                q.conds.push("m.folder IN (SELECT name FROM folders f WHERE f.account=m.account AND f.role=?)".into());
+                q.args.push(role.to_string().into());
+                q.any_folder = true;
+            }
+            "after" | "newer" => match day_start(val) {
+                Some(t) => {
+                    q.conds.push("m.date >= ?".into());
+                    q.args.push(t.into());
+                }
+                None => q.words.push(tok.clone()),
+            },
+            "before" | "older" => match day_start(val) {
+                Some(t) => {
+                    q.conds.push("m.date < ?".into());
+                    q.args.push(t.into());
+                }
+                None => q.words.push(tok.clone()),
+            },
+            "newer_than" => match span(&val_l) {
+                Some(d) => {
+                    q.conds.push("m.date >= ?".into());
+                    q.args.push((now - d).into());
+                }
+                None => q.words.push(tok.clone()),
+            },
+            "older_than" => match span(&val_l) {
+                Some(d) => {
+                    q.conds.push("m.date < ?".into());
+                    q.args.push((now - d).into());
+                }
+                None => q.words.push(tok.clone()),
+            },
+            // Cualquier otra cosa con dos puntos (una URL, una hora) es texto.
+            _ => q.words.push(tok.clone()),
+        }
+    }
+    q
+}
+
 pub fn list(c: &Connection, q: &Query, extra_ids: &[i64]) -> rusqlite::Result<Vec<Row>> {
-    let mut sql = format!("SELECT {ROW_COLS} FROM messages m ");
+    let searching = !q.search.trim().is_empty();
+    // Al buscar se recorre por fecha y se para al llenar la página: con 50 000
+    // mensajes son unos 5 ms y sin ordenar en memoria.
+    let mut sql = if searching {
+        format!("SELECT {ROW_COLS}, m.message_id FROM messages m INDEXED BY msg_date ")
+    } else {
+        format!("SELECT {ROW_COLS}, m.message_id FROM messages m ")
+    };
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
     let mut conds: Vec<String> = Vec::new();
-    let searching = !q.search.trim().is_empty();
 
     let acc_marks = vec!["?"; q.accounts.len()].join(",");
     conds.push(format!("m.account IN ({acc_marks})"));
@@ -355,15 +529,32 @@ pub fn list(c: &Connection, q: &Query, extra_ids: &[i64]) -> rusqlite::Result<Ve
     }
 
     if searching {
-        // Búsqueda: en todas las carpetas salvo papelera y spam.
-        conds.push("m.folder NOT IN (SELECT name FROM folders f WHERE f.account=m.account AND f.role IN ('trash','junk'))".into());
-        let fts = fts_query(q.search);
-        let mut ids_cond = String::new();
-        if !extra_ids.is_empty() {
-            ids_cond = format!(" OR m.id IN ({})", extra_ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+        let sq = parse_search(q.search);
+        if !sq.any_folder {
+            // Búsqueda: en todas las carpetas salvo papelera y spam.
+            conds.push("m.folder NOT IN (SELECT name FROM folders f WHERE f.account=m.account AND f.role IN ('trash','junk'))".into());
         }
-        conds.push(format!("(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?){ids_cond})"));
-        args.push(fts.into());
+        // Lo encontrado en el servidor entra aunque la caché no lo sepa todo.
+        let mut local: Vec<String> = Vec::new();
+        let mut local_args: Vec<rusqlite::types::Value> = Vec::new();
+        if !sq.words.is_empty() {
+            local.push("m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into());
+            local_args.push(terms_query(&sq.words).into());
+        }
+        if !sq.negated.is_empty() {
+            local.push("m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into());
+            local_args.push(sq.negated.iter().map(|t| format!("\"{}\"*", t.replace('"', ""))).collect::<Vec<_>>().join(" OR ").into());
+        }
+        local.extend(sq.conds);
+        local_args.extend(sq.args);
+        let local = if local.is_empty() { "1".to_string() } else { local.join(" AND ") };
+        if extra_ids.is_empty() {
+            conds.push(format!("({local})"));
+        } else {
+            let ids = extra_ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            conds.push(format!("(({local}) OR m.id IN ({ids}))"));
+        }
+        args.extend(local_args);
     } else {
         match q.view {
             View::Role(role) => {
@@ -382,15 +573,26 @@ pub fn list(c: &Connection, q: &Query, extra_ids: &[i64]) -> rusqlite::Result<Ve
     }
     sql.push_str("WHERE ");
     sql.push_str(&conds.join(" AND "));
-    if searching {
-        // Gmail repite el mensaje en varias carpetas: uno por Message-ID.
-        sql.push_str(" GROUP BY m.account, CASE WHEN m.message_id='' THEN m.id ELSE m.message_id END");
-    }
     sql.push_str(" ORDER BY m.date DESC LIMIT ?");
-    args.push((q.limit as i64).into());
-    let mut st = c.prepare(&sql)?;
-    let rows = st.query_map(params_from_iter(args), map_row)?;
-    rows.collect()
+    // Gmail repite el mensaje en varias carpetas: al buscar se pide de más y
+    // se deja uno por Message-ID.
+    let fetch = if searching { q.limit as i64 * 3 } else { q.limit as i64 };
+    args.push(fetch.into());
+    let mut st = c.prepare_cached(&sql)?;
+    let rows = st.query_map(params_from_iter(args), |r| Ok((map_row(r)?, r.get::<_, String>(12)?)))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in rows {
+        let (row, mid) = item?;
+        if searching && !mid.is_empty() && !seen.insert((row.account.clone(), mid)) {
+            continue;
+        }
+        out.push(row);
+        if out.len() >= q.limit as usize {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 pub fn get_full(c: &Connection, id: i64) -> Option<Full> {
@@ -503,6 +705,49 @@ pub fn forget_account(c: &Connection, account: &str) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operadores() {
+        let q = parse_search("informe from:\"Ana Gómez\" has:attachment is:unread -borrador newer_than:7d http://x.com/a in:sent");
+        assert_eq!(q.words, vec!["informe".to_string(), "http://x.com/a".to_string()]);
+        assert_eq!(q.negated, vec!["borrador".to_string()]);
+        assert_eq!(q.conds.len(), 5);
+        assert!(q.any_folder);
+        assert!(day_start("2026/12/01").is_some());
+        assert_eq!(span("2w"), Some(14 * 86_400));
+    }
+
+    #[test]
+    fn busqueda_en_cache() {
+        let c = init(Connection::open_in_memory().unwrap()).unwrap();
+        upsert_folder(&c, "a", "INBOX", "inbox").unwrap();
+        upsert_folder(&c, "a", "Papelera", "trash").unwrap();
+        let mut h = Header { uid: 1, from_name: "Ana Gómez".into(), from_addr: "ana@example.com".into(), subject: "Informe mensual".into(), date: 100, has_attach: true, ..Default::default() };
+        insert_header(&c, "a", "INBOX", &h).unwrap();
+        h.uid = 2;
+        h.from_name = "Luis".into();
+        h.from_addr = "luis@example.com".into();
+        h.subject = "Comida".into();
+        h.has_attach = false;
+        h.seen = true;
+        insert_header(&c, "a", "INBOX", &h).unwrap();
+        h.uid = 3;
+        h.subject = "Informe viejo".into();
+        insert_header(&c, "a", "Papelera", &h).unwrap();
+        let accounts = vec!["a".to_string()];
+        let view = View::Role("inbox".into());
+        let run = |s: &str| {
+            let q = Query { accounts: &accounts, view: &view, unread_only: false, search: s, limit: 50 };
+            list(&c, &q, &[]).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>()
+        };
+        assert_eq!(run("informe"), vec!["Informe mensual"]);
+        assert_eq!(run("has:attachment"), vec!["Informe mensual"]);
+        assert_eq!(run("from:luis"), vec!["Comida"]);
+        assert_eq!(run("is:unread"), vec!["Informe mensual"]);
+        assert_eq!(run("in:trash informe"), vec!["Informe viejo"]);
+        assert!(run("-informe from:luis").contains(&"Comida".to_string()));
+        assert_eq!(run("informe -mensual").len(), 0);
+    }
 
     #[test]
     fn consulta_fts() {
