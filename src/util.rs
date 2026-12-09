@@ -93,6 +93,32 @@ pub fn trim_memory() {
     }
 }
 
+/// Ajusta el reservador de glibc para que la memoria vuelva al sistema.
+///
+/// Por defecto cada hilo puede tener su propia zona de memoria, y tras soltar
+/// un bloque grande (el lienzo de un correo pintado) glibc sube el umbral a
+/// partir del cual reserva aparte. Los siguientes bloques grandes caen
+/// entonces dentro de esas zonas, que se fragmentan y no se devuelven. Con
+/// umbrales fijos, cada bloque grande se pide y se devuelve entero al sistema.
+pub fn tune_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(param: i32, value: i32) -> i32;
+        }
+        const M_TRIM_THRESHOLD: i32 = -1;
+        const M_MMAP_THRESHOLD: i32 = -3;
+        const M_ARENA_MAX: i32 = -8;
+        // SAFETY: mallopt solo cambia parámetros del reservador. Se llama al
+        // empezar, antes de crear ningún hilo.
+        unsafe {
+            mallopt(M_ARENA_MAX, 2);
+            mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+            mallopt(M_TRIM_THRESHOLD, 256 * 1024);
+        }
+    }
+}
+
 /// Recoge el proceso hijo en un hilo corto para no dejar zombis.
 fn reap(mut child: std::process::Child) {
     std::thread::spawn(move || {

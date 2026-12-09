@@ -2645,6 +2645,7 @@ fn system_prefers_dark() -> bool {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    util::tune_memory();
     // Solo el renderizador por software: sin contexto OpenGL ni GPU, menos memoria.
     if std::env::var_os("SLINT_BACKEND").is_none() {
         std::env::set_var("SLINT_BACKEND", "winit-software");
