@@ -48,6 +48,17 @@ pub struct Rendered {
     pub links: Vec<Link>,
 }
 
+impl Rendered {
+    /// No se ha podido pintar: sin píxeles.
+    fn failed(id: i64, gen: u64) -> Self {
+        Rendered { id, gen, width: 0.0, px_width: 0, px_height: 0, scale: 1.0, rgb: vec![], truncated: false, links: vec![] }
+    }
+
+    pub fn is_failed(&self) -> bool {
+        self.px_width == 0 || self.px_height == 0
+    }
+}
+
 /// Citas del mensaje anterior y firmas, como las pliega Gmail.
 const QUOTE_CSS: &str = ".gmail_quote, .gmail_quote_container, .gmail_extra, .gmail_signature, .gmail_signature_prefix, \
     blockquote[type=cite], .moz-cite-prefix, .moz-signature, .yahoo_quoted, #divRplyFwdMsg, #appendonsend \
@@ -202,40 +213,64 @@ fn run(rx: Receiver<Msg>, done: impl Fn(Rendered), selected: impl Fn(Selected)) 
             }
         }
         let Some(req) = render else { continue };
-        let same = prepared.as_ref().is_some_and(|p| p.id == req.id);
-        if !same {
-            let clean = litehtml::email::prepare_email_html(req.html.as_bytes(), None, None).html;
-            let (html, urls) = mark_links(&break_long_words(&clean));
-            prepared = Some(Prepared { id: req.id, html, dark: None, urls });
-        }
-        if req.dark {
-            if let Some(p) = prepared.as_mut().filter(|p| p.dark.is_none()) {
-                p.dark = Some(dark_html(&p.html));
-            }
-        }
-        // Las imágenes se quedan en el contenedor: se empieza otro si el
-        // correo anterior las tenía, para no ir acumulándolas.
-        if had_images && !same {
-            container = None;
-            had_images = false;
-        }
-        let c = container.get_or_insert_with(|| PixbufContainer::new_with_scale(1, 1, req.scale));
-        had_images |= !req.images.is_empty();
-        for (url, bytes) in &req.images {
-            // En oscuro, los iconos con transparencia (flechas, glifos negros)
-            // se invierten para no desaparecer sobre el fondo. Las fotos no.
-            match req.dark.then(|| dark_icon(bytes)).flatten() {
-                Some(png) => c.load_image_data(url, &png),
-                None => c.load_image_data(url, bytes),
-            }
-        }
-        if let Some(p) = &prepared {
-            if let Some(r) = paint(c, &req, p) {
-                painted = Some(Painted { id: req.id, dark: req.dark, collapse: req.collapse, width: r.width });
-                done(r);
+        let (id, gen) = (req.id, req.gen);
+        // Un correo que no se puede pintar no tumba el hilo: se avisa con
+        // un resultado vacío y la interfaz lo enseña como texto.
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_one(req, &mut container, &mut had_images, &mut prepared, &mut painted)
+        }));
+        match out {
+            Ok(Some(r)) => done(r),
+            Ok(None) => done(Rendered::failed(id, gen)),
+            Err(_) => {
+                container = None;
+                prepared = None;
+                painted = None;
+                had_images = false;
+                done(Rendered::failed(id, gen));
             }
         }
     }
+}
+
+fn render_one(
+    req: Req,
+    container: &mut Option<PixbufContainer>,
+    had_images: &mut bool,
+    prepared: &mut Option<Prepared>,
+    painted: &mut Option<Painted>,
+) -> Option<Rendered> {
+    let same = prepared.as_ref().is_some_and(|p| p.id == req.id);
+    if !same {
+        let clean = litehtml::email::prepare_email_html(req.html.as_bytes(), None, None).html;
+        let (html, urls) = mark_links(&break_long_words(&clean));
+        *prepared = Some(Prepared { id: req.id, html, dark: None, urls });
+    }
+    if req.dark {
+        if let Some(p) = prepared.as_mut().filter(|p| p.dark.is_none()) {
+            p.dark = Some(dark_html(&p.html));
+        }
+    }
+    // Las imágenes se quedan en el contenedor: se empieza otro si el
+    // correo anterior las tenía, para no ir acumulándolas.
+    if *had_images && !same {
+        *container = None;
+        *had_images = false;
+    }
+    let c = container.get_or_insert_with(|| PixbufContainer::new_with_scale(1, 1, req.scale));
+    *had_images |= !req.images.is_empty();
+    for (url, bytes) in &req.images {
+        // En oscuro, los iconos con transparencia (flechas, glifos negros)
+        // se invierten para no desaparecer sobre el fondo. Las fotos no.
+        match req.dark.then(|| dark_icon(bytes)).flatten() {
+            Some(png) => c.load_image_data(url, &png),
+            None => c.load_image_data(url, bytes),
+        }
+    }
+    let p = prepared.as_ref()?;
+    let r = paint(c, &req, p)?;
+    *painted = Some(Painted { id: req.id, dark: req.dark, collapse: req.collapse, width: r.width });
+    Some(r)
 }
 
 /// El texto entre dos puntos del correo, con la misma maquetación que lo pintado.
@@ -475,7 +510,11 @@ fn dark_html(html: &str) -> String {
         if starts && matches!(prev, b':' | b'=' | b' ' | b'"' | b'\'' | b'\t' | b'\n' | b',') {
             if let Some((rgb, len)) = parse_color(&html[i..]) {
                 // La propiedad o el atributo: el nombre antes del último `:` o `=`.
-                let from = i.saturating_sub(80);
+                let mut from = i.saturating_sub(80);
+                // Sin partir una letra de varios bytes, como una tilde.
+                while !html.is_char_boundary(from) {
+                    from += 1;
+                }
                 let back = &lower[from..i];
                 let role = back.rfind([':', '=']).and_then(|k| {
                     let name_end = from + k;
@@ -624,6 +663,17 @@ mod tests {
         assert!(h.contains(".b { background: #1f1f1f; color: #ebebeb }"), "{h}");
         // El texto del correo no se toca.
         assert!(h.contains("<p>texto #fff blanco</p>"), "{h}");
+    }
+
+    #[test]
+    fn oscurece_con_tildes_cerca_del_color() {
+        // Retroceder 80 bytes desde el color puede caer en mitad de una «á».
+        for pad in ["", "a"] {
+            let h = format!("<p>{pad}{}</p><span style=\"color:#000\">x</span>", "á".repeat(60));
+            assert!(dark_html(&h).contains("á"));
+            let h = format!("<p title=\"{pad}{}\" style=\"color:#000\">x</p>", "é".repeat(40));
+            assert!(!dark_html(&h).contains("#000"));
+        }
     }
 
     #[test]

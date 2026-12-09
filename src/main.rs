@@ -534,6 +534,12 @@ impl State {
         if self.selected != Some(r.id) || r.gen != self.html_gen || self.html_text {
             return;
         }
+        if r.is_failed() {
+            // Se queda en texto: el correo no se ha podido pintar con su diseño.
+            self.html_text = true;
+            self.html_off();
+            return;
+        }
         let buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&r.rgb, r.px_width, r.px_height);
         drop(r.rgb);
         // El tamaño en la interfaz sale de los píxeles reales, para que la
