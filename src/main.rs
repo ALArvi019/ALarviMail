@@ -754,16 +754,41 @@ impl State {
         ui.set_nav_hidden(self.cfg.nav_hidden);
     }
 
+    /// Lo que se cuenta en el icono: los no leídos de la carpeta de inicio
+    /// («Todos» en Gmail) o, en las cuentas sin ella, de la bandeja de
+    /// entrada. Como en la lista: una vez por conversación si se agrupan.
+    fn badge_unread(&self, accounts: &[String]) -> u32 {
+        let start = self.cfg.start_view.as_str();
+        let (with, without): (Vec<String>, Vec<String>) =
+            accounts.iter().cloned().partition(|a| store::folder_by_role(&self.db, a, start).is_some());
+        let count = |accs: &[String], role: &str| {
+            if accs.is_empty() {
+                return 0;
+            }
+            let view = View::Role(role.into());
+            let q = store::Query {
+                accounts: accs,
+                view: &view,
+                unread_only: true,
+                search: "",
+                limit: 1,
+                threads: self.cfg.conversations,
+                keep: None,
+            };
+            store::count(&self.db, &q, &[])
+        };
+        count(&with, start) + count(&without, "inbox")
+    }
+
     fn refresh_nav(&self) {
         let ids = self.account_ids();
         let unread: HashMap<String, u32> = store::unread_by_role(&self.db, &ids).into_iter().collect();
         let all: Vec<String> = self.cfg.accounts.iter().map(|a| a.id.clone()).collect();
-        let inbox_unread = if all == ids { unread.get("inbox").copied() } else { None }
-            .unwrap_or_else(|| store::unread_by_role(&self.db, &all).into_iter().find(|(r, _)| r == "inbox").map(|x| x.1).unwrap_or(0));
+        let badge_unread = self.badge_unread(&all);
         if let Some(tray) = &self.tray {
-            tray.set_unread(inbox_unread as i32);
+            tray.set_unread(badge_unread as i32);
         }
-        badge::set(inbox_unread);
+        badge::set(badge_unread);
         let roles = [
             ("inbox", "Recibidos", "inbox"),
             ("flagged", "Destacados", "star"),
