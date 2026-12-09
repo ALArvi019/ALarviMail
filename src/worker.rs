@@ -290,6 +290,31 @@ fn role_of(name: &str, attrs: &[NameAttribute]) -> &'static str {
     }
 }
 
+/// Conjunto de UID para IMAP, con los seguidos en rangos: «3:5,9,12:13».
+fn uid_set(uids: impl IntoIterator<Item = u32>) -> String {
+    let mut v: Vec<u32> = uids.into_iter().collect();
+    v.sort_unstable();
+    v.dedup();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
+            j += 1;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        if j > i {
+            out.push_str(&format!("{}:{}", v[i], v[j]));
+        } else {
+            out.push_str(&v[i].to_string());
+        }
+        i = j + 1;
+    }
+    out
+}
+
 fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -320,7 +345,13 @@ impl Worker {
                     Some(c) => c,
                     None => match rx.recv_timeout(self.settings.poll) {
                         Ok(c) => c,
-                        Err(RecvTimeoutError::Timeout) => Cmd::SyncFolder("INBOX".into()),
+                        Err(RecvTimeoutError::Timeout) => {
+                            // En Gmail, «Todos» también, detrás de la bandeja de entrada.
+                            if let Some(all) = store::folder_by_role(&self.db, &self.acc.id, "all") {
+                                self.background.push_back(Cmd::SyncFolder(all));
+                            }
+                            Cmd::SyncFolder("INBOX".into())
+                        }
                         Err(RecvTimeoutError::Disconnected) => break,
                     },
                 },
@@ -373,7 +404,7 @@ impl Worker {
             Cmd::SyncAll => {
                 self.sync_folder_list()?;
                 self.sync_folder("INBOX", true)?;
-                for role in ["sent", "drafts", "flagged"] {
+                for role in ["all", "sent", "drafts", "flagged"] {
                     if let Some(name) = store::folder_by_role(&self.db, &acc, role) {
                         self.background.push_back(Cmd::SyncFolder(name));
                     }
@@ -604,9 +635,14 @@ impl Worker {
     fn refresh_flags(&mut self, folder: &str) -> Result<(), String> {
         let acc = self.acc.id.clone();
         let cached = store::cached_uids(&self.db, &acc, folder).map_err(|e| e.to_string())?;
-        let Some(min) = cached.first().map(|x| x.0) else { return Ok(()) };
+        if cached.is_empty() {
+            return Ok(());
+        }
+        // Solo los que hay en caché: en «Todos» de Gmail, un no leído antiguo
+        // haría pedir las banderas de cientos de miles de mensajes.
+        let set = uid_set(cached.iter().map(|x| x.0));
         let s = self.connect()?;
-        let fetches = s.uid_fetch(format!("{min}:*"), "(UID FLAGS)").map_err(imap_err)?;
+        let fetches = s.uid_fetch(set, "(UID FLAGS)").map_err(imap_err)?;
         let mut server: HashMap<u32, (bool, bool)> = HashMap::with_capacity(fetches.len());
         for f in fetches.iter() {
             if let Some(uid) = f.uid {
@@ -1089,5 +1125,17 @@ mod integracion {
 
         tx.send(Cmd::Shutdown).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agrupa_los_uid_en_rangos() {
+        assert_eq!(uid_set([9, 3, 4, 5, 12, 13, 4]), "3:5,9,12:13");
+        assert_eq!(uid_set([7]), "7");
+        assert_eq!(uid_set([]), "");
     }
 }

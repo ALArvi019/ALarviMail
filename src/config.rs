@@ -122,6 +122,10 @@ pub struct Config {
     /// Panel de lectura al lado de la lista; si no, el mensaje ocupa su sitio.
     #[serde(default = "default_true")]
     pub reading_pane: bool,
+    /// Carpeta con la que se abre la aplicación, por su papel: «all» (Todos,
+    /// en Gmail), «inbox», «flagged»… Si ninguna cuenta la tiene, la bandeja de entrada.
+    #[serde(default = "default_start_view")]
+    pub start_view: String,
     /// Agrupar la lista por conversaciones.
     #[serde(default = "default_true")]
     pub conversations: bool,
@@ -200,6 +204,9 @@ fn default_list_width() -> f32 {
 fn default_theme() -> String {
     "system".into()
 }
+fn default_start_view() -> String {
+    "all".into()
+}
 fn default_poll() -> u64 {
     2
 }
@@ -228,6 +235,7 @@ impl Default for Config {
             tray: false,
             compact: false,
             conversations: true,
+            start_view: default_start_view(),
             light_body: false,
             html_view: true,
             images_from: Vec::new(),

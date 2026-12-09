@@ -2740,6 +2740,12 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     STATE.with(|s| *s.borrow_mut() = Some(state));
     with(|s| {
+        // La carpeta de inicio, si alguna cuenta la tiene ya en la caché.
+        let start = s.cfg.start_view.clone();
+        if start != "inbox" && s.account_ids().iter().any(|a| store::folder_by_role(&s.db, a, &start).is_some()) {
+            s.nav_key = format!("role:{start}");
+            s.view = View::Role(start);
+        }
         s.apply_theme();
         s.refresh_filters();
         s.refresh_accounts();
