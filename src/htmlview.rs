@@ -233,6 +233,16 @@ fn run(rx: Receiver<Msg>, done: impl Fn(Rendered), selected: impl Fn(Selected)) 
     }
 }
 
+/// Limpia el HTML del correo, que ya llega decodificado a UTF-8. La marca
+/// de orden de bytes va delante para que litehtml no vuelva a decodificarlo
+/// con el charset que declare el `<meta>`, como el iso-8859-1 de Outlook.
+fn clean_html(html: &str) -> String {
+    let mut raw = Vec::with_capacity(html.len() + 3);
+    raw.extend_from_slice(b"\xEF\xBB\xBF");
+    raw.extend_from_slice(html.as_bytes());
+    litehtml::email::prepare_email_html(&raw, None, None).html
+}
+
 fn render_one(
     req: Req,
     container: &mut Option<PixbufContainer>,
@@ -242,7 +252,7 @@ fn render_one(
 ) -> Option<Rendered> {
     let same = prepared.as_ref().is_some_and(|p| p.id == req.id);
     if !same {
-        let clean = litehtml::email::prepare_email_html(req.html.as_bytes(), None, None).html;
+        let clean = clean_html(&req.html);
         let (html, urls) = mark_links(&break_long_words(&clean));
         *prepared = Some(Prepared { id: req.id, html, dark: None, urls });
     }
@@ -636,6 +646,14 @@ fn paint(c: &mut PixbufContainer, req: &Req, p: &Prepared) -> Option<Rendered> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn respeta_utf8_aunque_el_meta_diga_latin1() {
+        let html = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\"></head><body><p>Buenos días, creéis</p></body></html>";
+        let clean = clean_html(html);
+        assert!(clean.contains("Buenos días, creéis"), "{clean}");
+        assert!(!clean.starts_with('\u{feff}'));
+    }
 
     #[test]
     fn oscurece_conservando_el_tono() {
